@@ -1,0 +1,36 @@
+from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic import SecretStr
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8")
+
+    database_url: str = "sqlite+aiosqlite:///./polymarket_dev.db"
+    polygon_private_key: SecretStr = SecretStr("0xtest")
+    polygon_wallet_address: str = "0x0000000000000000000000000000000000000000"
+    clob_api_key: SecretStr = SecretStr("")
+    clob_api_secret: SecretStr = SecretStr("")
+    clob_api_passphrase: SecretStr = SecretStr("")
+
+    gamma_api_url: str = "https://gamma-api.polymarket.com"
+    clob_api_url: str = "https://clob.polymarket.com"
+    data_api_url: str = "https://data-api.polymarket.com"
+
+    live_trading: bool = False
+
+    market_poll_interval: int = 300
+    orderbook_poll_interval: int = 60
+
+    max_single_position_usd: float = 10.0
+    max_favorable_position_usd: float = 20.0
+    favorable_edge_threshold: float = 0.08
+    favorable_confidence_threshold: float = 0.70
+    max_total_exposure_usd: float = 100.0
+    min_edge_threshold: float = 0.03
+    min_liquidity_usd: float = 1000.0
+    max_spread_pct: float = 0.05
+    min_signal_confidence: float = 0.3
+    min_hours_to_close: float = 2.0
+
+    signal_provider: str = "null_signal"
+
+settings = Settings()
