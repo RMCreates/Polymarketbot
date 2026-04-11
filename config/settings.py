@@ -5,7 +5,7 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8")
 
     database_url: str = "sqlite+aiosqlite:///./polymarket_dev.db"
-    polygon_private_key: SecretStr = SecretStr("0xtest")
+    polygon_private_key: SecretStr = SecretStr("")
     polygon_wallet_address: str = "0x0000000000000000000000000000000000000000"
     clob_api_key: SecretStr = SecretStr("")
     clob_api_secret: SecretStr = SecretStr("")
