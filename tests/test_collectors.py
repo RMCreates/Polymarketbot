@@ -134,3 +134,84 @@ async def test_gamma_collector_implements_protocol(session):
     from collectors.base import MarketCollector
     collector = GammaCollector(session)
     assert isinstance(collector, MarketCollector)
+
+
+# --- CLOB Collector Tests ---
+
+async def test_clob_snapshot_orderbook(session):
+    from collectors.clob_collector import CLOBCollector
+
+    # Pre-insert a market
+    market = Market(
+        condition_id="0xclob1", question_id="0xq_clob", question="CLOB test?",
+        yes_token_id="tok_yes_clob", no_token_id="tok_no_clob"
+    )
+    session.add(market)
+    await session.commit()
+
+    mock_ob_response = {
+        "bids": [{"price": "0.61", "size": "500"}, {"price": "0.60", "size": "200"}],
+        "asks": [{"price": "0.63", "size": "300"}],
+        "spread": "0.02",
+        "midpoint": "0.62"
+    }
+    mock_response = MagicMock()
+    mock_response.status_code = 200
+    mock_response.json.return_value = mock_ob_response
+
+    with patch("httpx.AsyncClient") as mock_client_class:
+        mock_client = AsyncMock()
+        mock_client.__aenter__ = AsyncMock(return_value=mock_client)
+        mock_client.__aexit__ = AsyncMock(return_value=False)
+        mock_client.get = AsyncMock(return_value=mock_response)
+        mock_client_class.return_value = mock_client
+
+        collector = CLOBCollector(session)
+        snapshots = await collector.snapshot_orderbooks([market])
+
+    assert len(snapshots) == 1
+    assert snapshots[0].midpoint == 0.62
+    assert snapshots[0].spread == 0.02
+    assert snapshots[0].best_bid == 0.61
+    assert snapshots[0].best_ask == 0.63
+    assert snapshots[0].token_id == "tok_yes_clob"
+    assert len(snapshots[0].bids) == 2
+
+async def test_clob_skips_market_without_token(session):
+    from collectors.clob_collector import CLOBCollector
+
+    market = Market(
+        condition_id="0xnotok", question_id="0xq_nt", question="No token?",
+        yes_token_id="", no_token_id=""
+    )
+    session.add(market)
+    await session.commit()
+
+    collector = CLOBCollector(session)
+    snapshots = await collector.snapshot_orderbooks([market])
+    assert len(snapshots) == 0
+
+async def test_clob_handles_non_200_gracefully(session):
+    from collectors.clob_collector import CLOBCollector
+
+    market = Market(
+        condition_id="0xerr1", question_id="0xq_err", question="Error test?",
+        yes_token_id="tok_err", no_token_id="tok_err_no"
+    )
+    session.add(market)
+    await session.commit()
+
+    mock_response = MagicMock()
+    mock_response.status_code = 429  # rate limited
+
+    with patch("httpx.AsyncClient") as mock_client_class:
+        mock_client = AsyncMock()
+        mock_client.__aenter__ = AsyncMock(return_value=mock_client)
+        mock_client.__aexit__ = AsyncMock(return_value=False)
+        mock_client.get = AsyncMock(return_value=mock_response)
+        mock_client_class.return_value = mock_client
+
+        collector = CLOBCollector(session)
+        snapshots = await collector.snapshot_orderbooks([market])
+
+    assert len(snapshots) == 0  # gracefully skipped, no crash
