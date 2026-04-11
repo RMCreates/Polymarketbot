@@ -1,0 +1,179 @@
+{% extends "base.html" %}
+{% block title %}Trades{% endblock %}
+{% block content %}
+<div class="mb-6">
+  <h1 class="text-2xl font-bold text-white mb-1">Trade Log</h1>
+  <p class="text-gray-400 text-sm">Every trade the bot has made. Click any row to expand the full reasoning.</p>
+</div>
+
+<!-- Summary cards -->
+{% set resolved = trades | selectattr('status', 'equalto', 'RESOLVED') | list %}
+{% set open_trades = trades | selectattr('status', 'equalto', 'OPEN') | list %}
+{% set total_pnl = trades | selectattr('pnl_usd', 'ne', None) | sum(attribute='pnl_usd') %}
+<div class="grid grid-cols-2 lg:grid-cols-4 gap-4 mb-6">
+  <div class="bg-gray-900 rounded-lg p-4 border border-gray-800">
+    <div class="text-xs text-gray-500 mb-1 uppercase">Total P&amp;L</div>
+    <div class="text-2xl font-bold {% if total_pnl >= 0 %}text-green-400{% else %}text-red-400{% endif %}">
+      ${{ "%.2f" | format(total_pnl) }}
+    </div>
+  </div>
+  <div class="bg-gray-900 rounded-lg p-4 border border-gray-800">
+    <div class="text-xs text-gray-500 mb-1 uppercase">Total Trades</div>
+    <div class="text-2xl font-bold text-white">{{ trades | length }}</div>
+  </div>
+  <div class="bg-gray-900 rounded-lg p-4 border border-gray-800">
+    <div class="text-xs text-gray-500 mb-1 uppercase">Open Positions</div>
+    <div class="text-2xl font-bold text-yellow-400">{{ open_trades | length }}</div>
+  </div>
+  <div class="bg-gray-900 rounded-lg p-4 border border-gray-800">
+    <div class="text-xs text-gray-500 mb-1 uppercase">Avg Edge</div>
+    {% if trades | length > 0 %}
+    {% set edges = trades | selectattr('edge', 'ne', None) | list %}
+    {% set avg_e = (edges | sum(attribute='edge') / edges | length) if edges else 0 %}
+    <div class="text-2xl font-bold text-blue-400">{{ "%.1f" | format(avg_e * 100) }}%</div>
+    {% else %}
+    <div class="text-2xl font-bold text-gray-600">—</div>
+    {% endif %}
+  </div>
+</div>
+
+<!-- Trade table -->
+<div class="bg-gray-900 rounded-lg border border-gray-800 overflow-hidden">
+  <table class="w-full text-sm">
+    <thead>
+      <tr class="bg-gray-800 text-gray-400 text-xs uppercase">
+        <th class="px-4 py-3 text-left">Market Question</th>
+        <th class="px-4 py-3 text-center">Side</th>
+        <th class="px-4 py-3 text-center">Size</th>
+        <th class="px-4 py-3 text-center">Entry</th>
+        <th class="px-4 py-3 text-center">Fair Prob</th>
+        <th class="px-4 py-3 text-center">Edge</th>
+        <th class="px-4 py-3 text-center">P&amp;L</th>
+        <th class="px-4 py-3 text-center">Status</th>
+        <th class="px-4 py-3 text-center">Date</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for t in trades %}
+      <tr class="border-t border-gray-800 hover:bg-gray-800/50 cursor-pointer transition-colors"
+          onclick="toggleReason({{ t.id }})">
+        <td class="px-4 py-3 text-gray-200 max-w-xs">
+          <span class="line-clamp-2 block leading-snug">{{ t.question }}</span>
+        </td>
+        <td class="px-4 py-3 text-center">
+          <span class="px-2 py-1 rounded text-xs font-bold
+            {% if 'YES' in t.side %}bg-green-900 text-green-300
+            {% else %}bg-red-900 text-red-300{% endif %}">
+            {{ t.side | replace("BUY_", "") }}
+          </span>
+        </td>
+        <td class="px-4 py-3 text-center text-gray-300">${{ "%.2f" | format(t.size_usd) }}</td>
+        <td class="px-4 py-3 text-center text-gray-300">{{ "%.3f" | format(t.entry_price) }}</td>
+        <td class="px-4 py-3 text-center text-blue-300">
+          {% if t.fair_probability is not none %}{{ "%.3f" | format(t.fair_probability) }}{% else %}—{% endif %}
+        </td>
+        <td class="px-4 py-3 text-center font-mono
+          {% if t.edge is not none and t.edge > 0 %}text-green-400
+          {% elif t.edge is not none and t.edge < 0 %}text-red-400
+          {% else %}text-gray-500{% endif %}">
+          {% if t.edge is not none %}{{ "%+.1f" | format(t.edge * 100) }}%{% else %}—{% endif %}
+        </td>
+        <td class="px-4 py-3 text-center font-mono
+          {% if t.pnl_usd is not none and t.pnl_usd >= 0 %}text-green-400
+          {% elif t.pnl_usd is not none %}text-red-400
+          {% else %}text-gray-500{% endif %}">
+          {% if t.pnl_usd is not none %}${{ "%.2f" | format(t.pnl_usd) }}{% else %}—{% endif %}
+        </td>
+        <td class="px-4 py-3 text-center">
+          <span class="px-2 py-1 rounded text-xs
+            {% if t.status == 'OPEN' %}bg-yellow-900 text-yellow-300
+            {% elif t.status == 'RESOLVED' %}bg-green-900 text-green-300
+            {% else %}bg-gray-700 text-gray-400{% endif %}">
+            {{ t.status }}{% if t.is_paper %} ·paper{% endif %}
+          </span>
+        </td>
+        <td class="px-4 py-3 text-center text-gray-500 text-xs">{{ t.placed_at }}</td>
+      </tr>
+
+      <!-- Expandable reasoning panel -->
+      <tr id="reason-{{ t.id }}" class="hidden border-t border-gray-700 bg-gray-950">
+        <td colspan="9" class="px-6 py-5">
+          <div class="grid grid-cols-1 md:grid-cols-3 gap-6 text-xs">
+
+            <div class="space-y-3">
+              <div class="text-gray-400 uppercase font-bold tracking-wider text-xs border-b border-gray-800 pb-1">
+                Signal · {{ t.provider_name }}
+              </div>
+              <div class="space-y-1 text-gray-300">
+                <div class="flex justify-between"><span class="text-gray-500">Fair Probability</span><span class="text-blue-300 font-mono">{% if t.fair_probability is not none %}{{ "%.4f" | format(t.fair_probability) }}{% else %}—{% endif %}</span></div>
+                <div class="flex justify-between"><span class="text-gray-500">Market Mid</span><span class="font-mono">{% if t.market_midpoint is not none %}{{ "%.4f" | format(t.market_midpoint) }}{% else %}—{% endif %}</span></div>
+                <div class="flex justify-between"><span class="text-gray-500">Edge</span>
+                  <span class="font-mono {% if t.edge is not none and t.edge > 0 %}text-green-400{% else %}text-red-400{% endif %}">
+                    {% if t.edge is not none %}{{ "%+.4f" | format(t.edge) }}{% else %}—{% endif %}
+                  </span>
+                </div>
+                <div class="flex justify-between"><span class="text-gray-500">Confidence</span><span class="text-purple-300 font-mono">{% if t.signal_confidence is not none %}{{ "%.2f" | format(t.signal_confidence) }}{% else %}—{% endif %}</span></div>
+              </div>
+            </div>
+
+            <div class="space-y-3">
+              <div class="text-gray-400 uppercase font-bold tracking-wider text-xs border-b border-gray-800 pb-1">Research Data</div>
+              <div class="space-y-1 text-gray-300">
+                {% for k, v in t.signal_metadata.items() %}
+                <div class="flex justify-between">
+                  <span class="text-gray-500">{{ k | replace("_", " ") }}</span>
+                  <span class="font-mono text-gray-200 ml-2">{{ v if v is not none else "—" }}</span>
+                </div>
+                {% endfor %}
+                {% if not t.signal_metadata %}
+                <div class="text-gray-600 italic">No metadata</div>
+                {% endif %}
+              </div>
+            </div>
+
+            <div class="space-y-3">
+              <div class="text-gray-400 uppercase font-bold tracking-wider text-xs border-b border-gray-800 pb-1">Risk Checks</div>
+              <div class="space-y-1 text-gray-300">
+                <div class="flex justify-between">
+                  <span class="text-gray-500">Decision</span>
+                  <span class="font-bold {% if t.reasoning_trace.get('risk_approved') %}text-green-400{% else %}text-red-400{% endif %}">
+                    {{ "APPROVED" if t.reasoning_trace.get('risk_approved') else "REJECTED" }}
+                  </span>
+                </div>
+                <div class="flex justify-between"><span class="text-gray-500">Final size</span><span class="font-mono">${{ "%.2f" | format(t.reasoning_trace.get('final_size_usd', 0)) }}</span></div>
+                <div class="flex justify-between"><span class="text-gray-500">Favorable tier</span>
+                  <span class="{% if t.reasoning_trace.get('is_favorable_trade') %}text-yellow-400{% else %}text-gray-500{% endif %}">
+                    {{ "⭐ YES ($20 cap)" if t.reasoning_trace.get('is_favorable_trade') else "Standard ($10 cap)" }}
+                  </span>
+                </div>
+                {% for rule in t.reasoning_trace.get('risk_rules_applied', []) %}
+                <div class="text-gray-600 font-mono">✓ {{ rule }}</div>
+                {% endfor %}
+                {% for reason in t.reasoning_trace.get('risk_rejection_reasons', []) %}
+                <div class="text-red-400 font-mono">✗ {{ reason }}</div>
+                {% endfor %}
+              </div>
+            </div>
+
+          </div>
+        </td>
+      </tr>
+      {% else %}
+      <tr>
+        <td colspan="9" class="px-4 py-12 text-center text-gray-600">
+          No trades yet. Start the bot with <code class="text-gray-400">python main.py</code> to begin paper trading.
+        </td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% endblock %}
+{% block scripts %}
+<script>
+function toggleReason(id) {
+  const row = document.getElementById('reason-' + id);
+  row.classList.toggle('hidden');
+}
+</script>
+{% endblock %}
