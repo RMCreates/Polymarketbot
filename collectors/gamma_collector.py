@@ -1,0 +1,76 @@
+import httpx
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+from db.models import Market, PriceSnapshot
+from config.settings import settings
+from datetime import datetime
+
+class GammaCollector:
+    def __init__(self, session: AsyncSession):
+        self.session = session
+        self.base_url = settings.gamma_api_url
+
+    async def fetch_and_upsert_markets(self) -> list[Market]:
+        async with httpx.AsyncClient(timeout=30) as client:
+            resp = await client.get(
+                f"{self.base_url}/markets",
+                params={"closed": "false", "limit": 100}
+            )
+            resp.raise_for_status()
+            raw = resp.json()
+
+        markets = []
+        for item in raw:
+            cid = item.get("conditionId", "")
+            if not cid:
+                continue
+            existing = (await self.session.execute(
+                select(Market).where(Market.condition_id == cid)
+            )).scalar_one_or_none()
+
+            if existing:
+                existing.volume_usd = float(item.get("volume", 0) or 0)
+                existing.liquidity_usd = float(item.get("liquidity", 0) or 0)
+                existing.updated_at = datetime.utcnow()
+                markets.append(existing)
+            else:
+                token_ids = item.get("clobTokenIds") or ["", ""]
+                market = Market(
+                    condition_id=cid,
+                    question_id=item.get("questionId", ""),
+                    question=item.get("question", ""),
+                    yes_token_id=token_ids[0] if len(token_ids) > 0 else "",
+                    no_token_id=token_ids[1] if len(token_ids) > 1 else "",
+                    volume_usd=float(item.get("volume", 0) or 0),
+                    liquidity_usd=float(item.get("liquidity", 0) or 0),
+                    is_active=item.get("active", True),
+                )
+                self.session.add(market)
+                markets.append(market)
+
+        await self.session.commit()
+        return markets
+
+    async def snapshot_prices(self, markets: list[Market]) -> list[PriceSnapshot]:
+        snapshots = []
+        async with httpx.AsyncClient(timeout=30) as client:
+            for market in markets:
+                try:
+                    resp = await client.get(f"{self.base_url}/markets/{market.condition_id}")
+                    if resp.status_code != 200:
+                        continue
+                    data = resp.json()
+                    prices = data.get("outcomePrices") or ["0.5", "0.5"]
+                    if len(prices) < 2:
+                        continue
+                    snap = PriceSnapshot(
+                        market_id=market.id,
+                        yes_price=float(prices[0]),
+                        no_price=float(prices[1]),
+                    )
+                    self.session.add(snap)
+                    snapshots.append(snap)
+                except Exception:
+                    continue
+        await self.session.commit()
+        return snapshots
