@@ -1,7 +1,8 @@
 from __future__ import annotations
-import os
 import httpx
 from typing import Optional, Tuple
+from datetime import datetime, timedelta
+from sqlalchemy.ext.asyncio import AsyncSession
 from signals.base import SignalProvider, SignalResult
 from signals.registry import register
 from signals.sources.consensus_markets import (
@@ -9,6 +10,7 @@ from signals.sources.consensus_markets import (
     find_manifold_probability,
 )
 from signals.sources.polling_aggregator import fetch_fte_polling_average
+from signals.sources.brave_search import search_political_news
 from observability.logger import get_logger
 
 log = get_logger(__name__)
@@ -20,13 +22,18 @@ POLITICAL_KEYWORDS = [
     "republican", "primary", "inaugur",
 ]
 
+
 class PoliticsSignal:
     """
     Signal plugin for US political prediction markets.
-    Sources: Metaculus → Manifold → polling average → news sentiment fallback.
-    Confidence score is derived from fuzzy match quality of the best source found.
+    Sources: Metaculus → Manifold → polling average → news sentiment.
+    Brave Search fires only when consensus_conf < 0.55 (low-confidence fallback).
+    Learning system dampens confidence when similar markets have recently lost.
     """
     name = "politics_signal"
+
+    def __init__(self, session: Optional[AsyncSession] = None):
+        self._session = session  # set by run_analysis_cycle before use
 
     def is_applicable(self, market) -> bool:
         q = market.question.lower()
@@ -40,18 +47,14 @@ class PoliticsSignal:
         result = await find_manifold_probability(question)
         if result:
             return result
-        return (0.5, 0.0)  # no match
+        return (0.5, 0.0)
 
     async def _fetch_polling_average(self, question: str) -> Optional[float]:
-        # Extract 3-5 meaningful words from the question as keywords
         words = [w.strip("?.,") for w in question.split() if len(w.strip("?.,")) > 4]
         return await fetch_fte_polling_average(words[:4])
 
     async def _fetch_news_sentiment(self, question: str) -> float:
-        """
-        Returns a sentiment score -0.1 to +0.1 based on headline analysis.
-        Requires NEWS_API_KEY env var. Returns 0.0 if not available.
-        """
+        """Returns -0.1 to +0.1 based on NewsAPI headline analysis."""
         from config.settings import settings
         api_key = settings.news_api_key.get_secret_value()
         if not api_key:
@@ -86,11 +89,63 @@ class PoliticsSignal:
                 negative += sum(1 for w in negative_words if w in text)
             total = len(articles)
             raw_sentiment = (positive - negative) / total
-            # Clamp to [-0.1, +0.1] — news alone shouldn't swing the estimate much
             return max(-0.1, min(0.1, raw_sentiment * 0.05))
         except Exception as e:
             log.warning("news_sentiment_failed", extra={"error": str(e)})
             return 0.0
+
+    async def _apply_learning_feedback(
+        self,
+        question: str,
+        confidence: float,
+        blend_used: str,
+    ) -> float:
+        """
+        Query past lessons for similar markets and dampen confidence if patterns of loss emerge.
+        Returns possibly-reduced confidence value.
+        """
+        if self._session is None:
+            return confidence
+
+        try:
+            from learning.store import LearningStore
+            store = LearningStore(self._session)
+            lessons = await store.get_lessons_for_market(question)
+
+            # Pattern 1: 3+ high-confidence losses on similar markets in the last 30 days
+            recent_losses = [
+                l for l in lessons
+                if l.outcome_label == "LOSS"
+                and l.confidence_at_entry > 0.50
+                and l.created_at is not None
+                and (datetime.utcnow() - l.created_at).days < 30
+            ]
+            if len(recent_losses) >= 3:
+                new_conf = min(confidence, 0.40)
+                log.info("learning_dampened_confidence", extra={
+                    "market": question[:50],
+                    "similar_losses": len(recent_losses),
+                    "old_conf": confidence,
+                    "new_conf": new_conf,
+                })
+                confidence = new_conf
+
+            # Pattern 2: This market would use fallback blend and fallback keeps losing
+            if blend_used == "fallback":
+                fallback_losses = [l for l in recent_losses if l.blend_type == "fallback"]
+                if len(fallback_losses) >= 2:
+                    new_conf = min(confidence, 0.30)
+                    log.info("learning_fallback_unreliable", extra={
+                        "market": question[:50],
+                        "fallback_losses": len(fallback_losses),
+                        "new_conf": new_conf,
+                    })
+                    confidence = new_conf
+
+        except Exception as e:
+            log.warning("learning_feedback_failed", extra={"error": str(e)})
+
+        return confidence
 
     async def compute_signal(self, market, orderbook_snapshot, price_history) -> SignalResult:
         question = market.question
@@ -113,14 +168,31 @@ class PoliticsSignal:
                 + mid * weight_market
                 + (mid + news_adj) * weight_news
             )
-            confidence = min(consensus_conf * 0.9, 0.95)
+            # Security Fix 6: Hard cap at 0.90 (was 0.95)
+            confidence = min(consensus_conf * 0.9, 0.90)
+            blend_used = "weighted"
         else:
-            # No external match — fall back to midpoint + tiny news adjustment
-            fair_prob = mid + news_adj
+            # No strong external match — use Brave Search as conditional fallback
+            brave_adj = await search_political_news(question)
+            fair_prob = mid + news_adj + brave_adj
             confidence = 0.10
+            blend_used = "fallback"
 
         # Clamp to valid probability range
         fair_prob = max(0.01, min(0.99, fair_prob))
+
+        # Security Fix 6 addendum: tiny edge with high confidence is suspicious
+        if abs(fair_prob - mid) < 0.02:
+            confidence = min(confidence, 0.20)
+            log.info("tiny_edge_confidence_dampened", extra={
+                "market": question[:50],
+                "fair_prob": round(fair_prob, 4),
+                "mid": round(mid, 4),
+                "new_conf": confidence,
+            })
+
+        # Learning feedback: dampen confidence based on past similar losses
+        confidence = await self._apply_learning_feedback(question, confidence, blend_used)
 
         return SignalResult(
             market_condition_id=market.condition_id,
@@ -133,7 +205,12 @@ class PoliticsSignal:
                 "polling_avg": polling_avg,
                 "news_adjustment": round(news_adj, 4),
                 "market_midpoint": mid,
-                "blend_used": "weighted" if consensus_conf > 0.55 else "fallback",
+                "blend_used": blend_used,
+                "sources_used": (
+                    ["metaculus_or_manifold", "polling", "news"]
+                    if consensus_conf > 0.55
+                    else ["news", "brave"]
+                ),
             }
         )
 

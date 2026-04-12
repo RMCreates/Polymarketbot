@@ -1,3 +1,4 @@
+from __future__ import annotations
 from sqlalchemy import select, func
 from sqlalchemy.ext.asyncio import AsyncSession
 from db.models import Signal, Market, Trade
@@ -8,6 +9,8 @@ from observability.logger import get_logger
 
 log = get_logger(__name__)
 
+MIN_TRADE_USD = 3.0  # don't bother placing trades smaller than $3
+
 async def run_paper_trading_cycle(
     session: AsyncSession,
     signals: list[Signal],
@@ -17,18 +20,53 @@ async def run_paper_trading_cycle(
     executor = PaperExecutor(session)
     market_map = {m.id: m for m in markets}
 
-    # Current total exposure from open paper positions
-    exposure_result = await session.execute(
+    starting_capital = settings.starting_capital_usd  # $100 — never changes
+
+    # Realized P&L from completed trades
+    realized_pnl = float((await session.execute(
+        select(func.sum(Trade.pnl_usd))
+        .where(Trade.is_paper == True, Trade.status == "RESOLVED")
+    )).scalar() or 0.0)
+
+    # Current open exposure
+    open_exposure = float((await session.execute(
         select(func.sum(Trade.size_usd))
         .where(Trade.is_paper == True, Trade.status == "OPEN")
-    )
-    current_exposure = float(exposure_result.scalar() or 0.0)
+    )).scalar() or 0.0)
+
+    # Available capital = what we started with + profits - what's already deployed
+    available_capital = starting_capital + realized_pnl - open_exposure
+
+    if available_capital < MIN_TRADE_USD:
+        log.warning("insufficient_capital", extra={
+            "available": round(available_capital, 2),
+            "starting": starting_capital,
+            "realized_pnl": round(realized_pnl, 2),
+            "open_exposure": round(open_exposure, 2),
+        })
+        return []
 
     executed_trades = []
 
     for signal in signals:
         market = market_map.get(signal.market_id)
         if not market:
+            continue
+
+        # Fix 8: One open position per market — no contradictory bets
+        existing = (await session.execute(
+            select(Trade).where(
+                Trade.market_id == market.id,
+                Trade.status == "OPEN",
+                Trade.is_paper == True,
+            )
+        )).scalar_one_or_none()
+        if existing:
+            log.info("position_already_open", extra={
+                "market_id": market.id,
+                "existing_trade_id": existing.id,
+                "side": existing.side,
+            })
             continue
 
         # Determine direction
@@ -46,7 +84,7 @@ async def run_paper_trading_cycle(
 
         # Quarter-Kelly position sizing with tiered cap
         kelly = effective_edge / max(1 - signal.fair_probability, 0.01)
-        kelly_size = 0.25 * kelly * settings.max_total_exposure_usd
+        kelly_size = 0.25 * kelly * starting_capital  # Kelly based on starting capital
         is_favorable = (
             effective_edge >= settings.favorable_edge_threshold
             and signal.confidence >= settings.favorable_confidence_threshold
@@ -55,7 +93,7 @@ async def run_paper_trading_cycle(
             settings.max_favorable_position_usd if is_favorable
             else settings.max_single_position_usd
         )
-        proposed_size = min(kelly_size, size_cap)
+        proposed_size = min(kelly_size, size_cap, available_capital)  # also cap at available
 
         proposal = TradeProposal(
             market_condition_id=market.condition_id,
@@ -68,7 +106,7 @@ async def run_paper_trading_cycle(
             proposed_size_usd=proposed_size,
         )
 
-        decision = risk.evaluate(proposal, current_exposure, [])
+        decision = risk.evaluate(proposal, open_exposure, [])
 
         reasoning_trace = {
             "signal_id": signal.id,
@@ -88,15 +126,38 @@ async def run_paper_trading_cycle(
             "risk_rejection_reasons": decision.rejection_reasons,
             "risk_rules_applied": decision.applied_rules,
             "final_size_usd": decision.final_size_usd,
+            "available_capital": round(available_capital, 2),
+            "starting_capital": starting_capital,
+            "realized_pnl": round(realized_pnl, 2),
         }
 
         if decision.approved:
+            # Security Fix 3: Re-read open exposure atomically before committing
+            fresh_open = float((await session.execute(
+                select(func.sum(Trade.size_usd))
+                .where(Trade.is_paper == True, Trade.status == "OPEN")
+            )).scalar() or 0.0)
+            fresh_available = starting_capital + realized_pnl - fresh_open
+
+            if fresh_available < decision.final_size_usd:
+                log.warning("capital_insufficient_at_commit", extra={
+                    "available": round(fresh_available, 2),
+                    "attempted": decision.final_size_usd,
+                })
+                continue
+
             trade = await executor.execute(proposal, decision, signal.id, reasoning_trace)
-            current_exposure += decision.final_size_usd
+            open_exposure += decision.final_size_usd
+            available_capital -= decision.final_size_usd
             executed_trades.append(trade)
             log.info(
                 "paper_trade_executed",
-                extra={"trade_id": trade.id, "edge": round(effective_edge, 4), "is_favorable": is_favorable}
+                extra={
+                    "trade_id": trade.id,
+                    "edge": round(effective_edge, 4),
+                    "is_favorable": is_favorable,
+                    "available_after": round(available_capital, 2),
+                }
             )
         else:
             log.info(

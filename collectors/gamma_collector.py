@@ -1,9 +1,26 @@
+import asyncio
 import httpx
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from db.models import Market, PriceSnapshot
 from config.settings import settings
 from datetime import datetime
+
+async def _get_with_retry(client: httpx.AsyncClient, url: str, params=None, max_retries: int = 3):
+    """Retry GET with exponential backoff: 1s, 2s, 4s. Handles 429 rate limits."""
+    for attempt in range(max_retries):
+        try:
+            resp = await client.get(url, params=params)
+            if resp.status_code == 429:
+                wait = 2 ** attempt
+                await asyncio.sleep(wait)
+                continue
+            return resp
+        except Exception:
+            if attempt == max_retries - 1:
+                raise
+            await asyncio.sleep(2 ** attempt)
+    return None
 
 class GammaCollector:
     def __init__(self, session: AsyncSession):
@@ -12,11 +29,13 @@ class GammaCollector:
 
     async def fetch_and_upsert_markets(self) -> list[Market]:
         async with httpx.AsyncClient(timeout=30) as client:
-            resp = await client.get(
+            resp = await _get_with_retry(
+                client,
                 f"{self.base_url}/markets",
                 params={"closed": "false", "limit": 100}
             )
-            resp.raise_for_status()
+            if resp is None or resp.status_code != 200:
+                return []
             raw = resp.json()
 
         markets = []
@@ -56,8 +75,8 @@ class GammaCollector:
         async with httpx.AsyncClient(timeout=30) as client:
             for market in markets:
                 try:
-                    resp = await client.get(f"{self.base_url}/markets/{market.condition_id}")
-                    if resp.status_code != 200:
+                    resp = await _get_with_retry(client, f"{self.base_url}/markets/{market.condition_id}")
+                    if resp is None or resp.status_code != 200:
                         continue
                     data = resp.json()
                     prices = data.get("outcomePrices") or ["0.5", "0.5"]

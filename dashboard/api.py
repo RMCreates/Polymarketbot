@@ -1,7 +1,9 @@
+from __future__ import annotations
 from sqlalchemy import select, func, desc
 from sqlalchemy.ext.asyncio import AsyncSession
-from db.models import Trade, Signal, Market, OrderBookSnapshot, PerformanceLog
+from db.models import Trade, Signal, Market, OrderBookSnapshot, PriceSnapshot, LearningEntry
 from datetime import datetime, timedelta
+
 
 async def get_trades_with_signals(session: AsyncSession, limit: int = 100) -> list[dict]:
     result = await session.execute(
@@ -13,12 +15,31 @@ async def get_trades_with_signals(session: AsyncSession, limit: int = 100) -> li
     )
     rows = []
     for trade, signal, market in result:
+        # Compute unrealized P&L for open trades using latest price snapshot
+        current_price = None
+        unrealized_pnl = None
+        if trade.status == "OPEN":
+            latest_snap = (await session.execute(
+                select(PriceSnapshot)
+                .where(PriceSnapshot.market_id == trade.market_id)
+                .order_by(PriceSnapshot.captured_at.desc())
+                .limit(1)
+            )).scalar_one_or_none()
+            if latest_snap:
+                current_price = latest_snap.yes_price if "YES" in trade.side else latest_snap.no_price
+                direction = 1 if "YES" in trade.side else -1
+                unrealized_pnl = round(
+                    (current_price - trade.entry_price) * trade.size_usd * direction, 2
+                )
+
         rows.append({
             "id": trade.id,
             "question": market.question,
             "side": trade.side,
             "size_usd": round(trade.size_usd, 2),
             "entry_price": trade.entry_price,
+            "current_price": current_price,
+            "unrealized_pnl": unrealized_pnl,
             "exit_price": trade.exit_price,
             "pnl_usd": round(trade.pnl_usd, 2) if trade.pnl_usd is not None else None,
             "status": trade.status,
@@ -33,6 +54,7 @@ async def get_trades_with_signals(session: AsyncSession, limit: int = 100) -> li
             "reasoning_trace": trade.reasoning_trace or {},
         })
     return rows
+
 
 async def get_system_status(session: AsyncSession) -> dict:
     now = datetime.utcnow()
@@ -74,3 +96,10 @@ async def get_system_status(session: AsyncSession) -> dict:
         "total_exposure_usd": round(total_exposure, 2),
         "total_pnl_usd": round(total_pnl, 2),
     }
+
+
+async def get_learning_summary(session: AsyncSession) -> dict:
+    """Data for the /learning Teaching Center dashboard page."""
+    from learning.store import LearningStore
+    store = LearningStore(session)
+    return await store.get_performance_summary()

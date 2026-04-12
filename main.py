@@ -1,7 +1,7 @@
 import asyncio
 import uvicorn
 from db.engine import init_db
-from scheduler.runner import start_scheduler, collect_markets
+from scheduler.runner import start_scheduler, run_full_cycle
 from config.settings import settings
 from observability.logger import get_logger
 from dashboard.app import app as dashboard_app
@@ -17,13 +17,13 @@ async def main():
     await init_db()
     log.info("database_initialized")
 
-    await collect_markets()  # immediate first run
+    await run_full_cycle()  # immediate first run
 
     scheduler = start_scheduler()
     log.info("scheduler_started", extra={"poll_interval": settings.market_poll_interval})
 
     # Start dashboard at localhost:8080
-    config = uvicorn.Config(dashboard_app, host="0.0.0.0", port=8080, log_level="warning")
+    config = uvicorn.Config(dashboard_app, host="127.0.0.1", port=8080, log_level="warning")
     server = uvicorn.Server(config)
     log.info("dashboard_started", extra={"url": "http://localhost:8080"})
 

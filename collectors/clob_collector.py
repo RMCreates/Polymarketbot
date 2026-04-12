@@ -1,7 +1,25 @@
+import asyncio
 import httpx
 from sqlalchemy.ext.asyncio import AsyncSession
 from db.models import Market, OrderBookSnapshot
 from config.settings import settings
+
+
+async def _get_with_retry(client: httpx.AsyncClient, url: str, params=None, max_retries: int = 3):
+    """Retry GET with exponential backoff: 1s, 2s, 4s. Handles 429 rate limits."""
+    for attempt in range(max_retries):
+        try:
+            resp = await client.get(url, params=params)
+            if resp.status_code == 429:
+                wait = 2 ** attempt
+                await asyncio.sleep(wait)
+                continue
+            return resp
+        except Exception:
+            if attempt == max_retries - 1:
+                raise
+            await asyncio.sleep(2 ** attempt)
+    return None
 
 
 class CLOBCollector:
@@ -16,11 +34,12 @@ class CLOBCollector:
                 if not market.yes_token_id:
                     continue
                 try:
-                    resp = await client.get(
+                    resp = await _get_with_retry(
+                        client,
                         f"{self.base_url}/book",
                         params={"token_id": market.yes_token_id}
                     )
-                    if resp.status_code != 200:
+                    if resp is None or resp.status_code != 200:
                         continue
                     data = resp.json()
                     bids = data.get("bids") or []

@@ -46,6 +46,7 @@
         <th class="px-4 py-3 text-center">Side</th>
         <th class="px-4 py-3 text-center">Size</th>
         <th class="px-4 py-3 text-center">Entry</th>
+        <th class="px-4 py-3 text-center">Current</th>
         <th class="px-4 py-3 text-center">Fair Prob</th>
         <th class="px-4 py-3 text-center">Edge</th>
         <th class="px-4 py-3 text-center">P&amp;L</th>
@@ -69,6 +70,12 @@
         </td>
         <td class="px-4 py-3 text-center text-gray-300">${{ "%.2f" | format(t.size_usd) }}</td>
         <td class="px-4 py-3 text-center text-gray-300">{{ "%.3f" | format(t.entry_price) }}</td>
+        <td class="px-4 py-3 text-center font-mono
+          {% if t.current_price is not none and t.unrealized_pnl is not none and t.unrealized_pnl >= 0 %}text-green-400
+          {% elif t.current_price is not none and t.unrealized_pnl is not none %}text-red-400
+          {% else %}text-gray-500{% endif %}">
+          {% if t.current_price is not none %}{{ "%.3f" | format(t.current_price) }}{% else %}—{% endif %}
+        </td>
         <td class="px-4 py-3 text-center text-blue-300">
           {% if t.fair_probability is not none %}{{ "%.3f" | format(t.fair_probability) }}{% else %}—{% endif %}
         </td>
@@ -81,8 +88,14 @@
         <td class="px-4 py-3 text-center font-mono
           {% if t.pnl_usd is not none and t.pnl_usd >= 0 %}text-green-400
           {% elif t.pnl_usd is not none %}text-red-400
+          {% elif t.unrealized_pnl is not none and t.unrealized_pnl >= 0 %}text-green-400
+          {% elif t.unrealized_pnl is not none %}text-red-400
           {% else %}text-gray-500{% endif %}">
-          {% if t.pnl_usd is not none %}${{ "%.2f" | format(t.pnl_usd) }}{% else %}—{% endif %}
+          {% if t.pnl_usd is not none %}
+            ${{ "%.2f" | format(t.pnl_usd) }}
+          {% elif t.unrealized_pnl is not none %}
+            <span class="opacity-60">~${{ "%.2f" | format(t.unrealized_pnl) }}</span>
+          {% else %}—{% endif %}
         </td>
         <td class="px-4 py-3 text-center">
           <span class="px-2 py-1 rounded text-xs
@@ -97,7 +110,7 @@
 
       <!-- Expandable reasoning panel -->
       <tr id="reason-{{ t.id }}" class="hidden border-t border-gray-700 bg-gray-950">
-        <td colspan="9" class="px-6 py-5">
+        <td colspan="10" class="px-6 py-5">
           <div class="grid grid-cols-1 md:grid-cols-3 gap-6 text-xs">
 
             <div class="space-y-3">
@@ -160,7 +173,7 @@
       </tr>
       {% else %}
       <tr>
-        <td colspan="9" class="px-4 py-12 text-center text-gray-600">
+        <td colspan="10" class="px-4 py-12 text-center text-gray-600">
           No trades yet. Start the bot with <code class="text-gray-400">python main.py</code> to begin paper trading.
         </td>
       </tr>

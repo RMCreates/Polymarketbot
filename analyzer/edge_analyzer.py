@@ -1,4 +1,6 @@
+from __future__ import annotations
 import importlib
+from datetime import datetime, timedelta
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from db.models import Signal, Market, OrderBookSnapshot, PriceSnapshot
@@ -7,6 +9,9 @@ from config.settings import settings
 from observability.logger import get_logger
 
 log = get_logger(__name__)
+
+MAX_BELIEVABLE_EDGE = 0.35   # anything above this is almost certainly a data error
+STALE_THRESHOLD_MINUTES = 70  # skip orderbook snapshots older than this
 
 def compute_edge(fair_prob: float, market_mid: float) -> float:
     """Edge = fair probability - market midpoint. Positive = market underpricing YES."""
@@ -21,6 +26,9 @@ async def run_analysis_cycle(session: AsyncSession, markets: list[Market]) -> li
         return []
 
     provider = get_provider(settings.signal_provider)
+    # Inject session so providers can access DB (e.g., for learning feedback)
+    if hasattr(provider, '_session'):
+        provider._session = session
     signals = []
 
     for market in markets:
@@ -36,6 +44,16 @@ async def run_analysis_cycle(session: AsyncSession, markets: list[Market]) -> li
         )
         snap = snap_result.scalar_one_or_none()
 
+        # Security Fix 5: Skip stale snapshots — data older than 70 min is unreliable
+        if snap is not None:
+            age = datetime.utcnow() - snap.captured_at
+            if age > timedelta(minutes=STALE_THRESHOLD_MINUTES):
+                log.warning("stale_orderbook_skipped", extra={
+                    "market_id": market.id,
+                    "snapshot_age_min": int(age.total_seconds() // 60),
+                })
+                continue
+
         # Price history (last 50 snapshots)
         history_result = await session.execute(
             select(PriceSnapshot)
@@ -48,6 +66,17 @@ async def run_analysis_cycle(session: AsyncSession, markets: list[Market]) -> li
         result = await provider.compute_signal(market, snap, history)
         mid = snap.midpoint if snap else 0.5
         edge = compute_edge(result.fair_probability, mid)
+
+        # Security Fix 4: Reject suspiciously high edges — almost certainly a data error
+        if abs(edge) > MAX_BELIEVABLE_EDGE:
+            log.warning("edge_sanity_check_failed", extra={
+                "market_id": market.id,
+                "edge": edge,
+                "fair_prob": result.fair_probability,
+                "market_mid": mid,
+                "provider": result.provider_name,
+            })
+            continue
 
         sig = Signal(
             market_id=market.id,

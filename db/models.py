@@ -99,6 +99,32 @@ class Trade(Base):
     market: Mapped["Market"] = relationship(back_populates="trades")
 
 
+class LearningEntry(Base):
+    """Records every paper trade with outcome data — the bot's long-term memory."""
+    __tablename__ = "learning_entries"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    trade_id: Mapped[int] = mapped_column(ForeignKey("trades.id"), index=True)
+    market_id: Mapped[int] = mapped_column(ForeignKey("markets.id"), index=True)
+    market_question: Mapped[str] = mapped_column(String)           # full text for fuzzy matching
+    market_category: Mapped[str] = mapped_column(String, default="politics")
+    signal_sources_used: Mapped[str] = mapped_column(String, default="[]")  # JSON list
+    blend_type: Mapped[str] = mapped_column(String, default="unknown")
+    edge_at_entry: Mapped[float] = mapped_column(Float)
+    confidence_at_entry: Mapped[float] = mapped_column(Float)
+    side: Mapped[str] = mapped_column(String)
+    entry_price: Mapped[float] = mapped_column(Float)
+    outcome_label: Mapped[str] = mapped_column(String, default="OPEN", index=True)  # OPEN/WIN/LOSS/FLAT/ARCHIVED
+    pnl_usd: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    exit_price: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    was_correct: Mapped[Optional[bool]] = mapped_column(Boolean, nullable=True)
+    lesson_text: Mapped[str] = mapped_column(String, default="")
+    last_referenced_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    reference_count: Mapped[int] = mapped_column(Integer, default=0)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, index=True)
+    resolved_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+
+
 class PerformanceLog(Base):
     __tablename__ = "performance_logs"
 

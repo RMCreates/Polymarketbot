@@ -37,4 +37,14 @@ class Settings(BaseSettings):
     brave_api_key: SecretStr = SecretStr("")
     news_api_key: SecretStr = SecretStr("")
 
+    # Telegram alerts (optional — disabled if not configured)
+    telegram_bot_token: SecretStr = SecretStr("")
+    telegram_chat_id: str = ""
+
+    # Capital management
+    starting_capital_usd: float = 100.0  # initial deposit — never changes, not a ceiling
+
+    # Live executor safety
+    dry_run_orders: bool = False  # True = sign + log order, but do NOT submit to CLOB
+
 settings = Settings()
