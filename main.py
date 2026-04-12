@@ -1,8 +1,10 @@
 import asyncio
+import uvicorn
 from db.engine import init_db
 from scheduler.runner import start_scheduler, collect_markets
 from config.settings import settings
 from observability.logger import get_logger
+from dashboard.app import app as dashboard_app
 
 log = get_logger("main")
 
@@ -20,9 +22,13 @@ async def main():
     scheduler = start_scheduler()
     log.info("scheduler_started", extra={"poll_interval": settings.market_poll_interval})
 
+    # Start dashboard at localhost:8080
+    config = uvicorn.Config(dashboard_app, host="0.0.0.0", port=8080, log_level="warning")
+    server = uvicorn.Server(config)
+    log.info("dashboard_started", extra={"url": "http://localhost:8080"})
+
     try:
-        while True:
-            await asyncio.sleep(60)
+        await server.serve()
     except (KeyboardInterrupt, SystemExit):
         scheduler.shutdown()
         log.info("scheduler_stopped")
