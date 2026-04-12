@@ -1,10 +1,28 @@
 from __future__ import annotations
 import asyncio
+from datetime import datetime
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from db.engine import AsyncSessionLocal
 from observability.logger import get_logger
 
 log = get_logger(__name__)
+
+# ── In-memory state (reset on bot restart) ────────────────────────────────────
+_bot_paused: bool = False
+_last_cycle: dict = {}
+
+
+def is_paused() -> bool:
+    return _bot_paused
+
+
+def set_paused(paused: bool) -> None:
+    global _bot_paused
+    _bot_paused = paused
+
+
+def get_last_cycle() -> dict:
+    return _last_cycle
 
 
 async def run_full_cycle() -> None:
@@ -12,6 +30,12 @@ async def run_full_cycle() -> None:
     Full pipeline: collect → analyze → paper trade → resolve → learn → alert.
     Runs every 30 minutes. max_instances=1 prevents overlapping runs.
     """
+    if _bot_paused:
+        log.info("cycle_skipped_paused")
+        return
+
+    cycle_start = datetime.utcnow()
+
     try:
         async with AsyncSessionLocal() as session:
 
@@ -48,19 +72,18 @@ async def run_full_cycle() -> None:
             # ── Stage 4b: Record new trades in learning store ─────────────────
             if trades_out:
                 from learning.store import LearningStore
+                from notifications.telegram import send_alert, trade_placed_message
+                from config.settings import settings
+
                 store = LearningStore(session)
                 market_map = {m.id: m for m in all_active}
                 signal_map = {s.id: s for s in signals_out}
-
-                from notifications.telegram import send_alert, trade_placed_message
-                from db.models import Signal as SignalModel
 
                 for trade in trades_out:
                     sig = signal_map.get(trade.signal_id)
                     mkt = market_map.get(trade.market_id)
                     if sig and mkt:
                         await store.record_trade_placed(trade, sig, mkt)
-                        # Telegram alert for new trade
                         await send_alert(trade_placed_message(
                             trade_side=trade.side,
                             question=mkt.question,
@@ -69,6 +92,13 @@ async def run_full_cycle() -> None:
                             edge=sig.edge,
                             confidence=sig.confidence,
                         ))
+                        # Alert on max-size trade (favorable cap hit)
+                        if trade.size_usd >= settings.max_favorable_position_usd:
+                            await send_alert(
+                                f"🔥 <b>MAX SIZE TRADE PLACED</b>\n"
+                                f"{trade.side} — <i>{mkt.question[:60]}</i>\n"
+                                f"Size: ${trade.size_usd:.2f} (max cap hit) | Edge: {sig.edge*100:.1f}%"
+                            )
 
             # ── Stage 5: Resolve closed markets ──────────────────────────────
             from collectors.data_collector import DataCollector
@@ -81,16 +111,15 @@ async def run_full_cycle() -> None:
                 from learning.store import LearningStore
                 from notifications.telegram import send_alert, trade_resolved_message
                 store = LearningStore(session)
-                market_map = {m.id: m for m in all_active}
+                market_map_res = {m.id: m for m in all_active}
 
                 for trade in resolver.last_resolved:
-                    mkt = market_map.get(trade.market_id)
+                    mkt = market_map_res.get(trade.market_id)
                     if not mkt:
                         from db.models import Market as MarketModel2
                         mkt = await session.get(MarketModel2, trade.market_id)
                     if mkt:
                         await store.record_trade_resolved(trade, mkt)
-                        # Telegram alert for resolved trade
                         outcome = "WIN" if (trade.pnl_usd or 0) > 0 else "LOSS" if (trade.pnl_usd or 0) < 0 else "FLAT"
                         await send_alert(trade_resolved_message(
                             outcome=outcome,
@@ -101,13 +130,24 @@ async def run_full_cycle() -> None:
                             exit_price=trade.exit_price or trade.entry_price,
                         ))
 
-            # ── Stage 6: Archive stale lessons (runs but only deletes after 180 days) ──
+            # ── Stage 6: Archive stale lessons ───────────────────────────────
             try:
                 from learning.store import LearningStore
-                store = LearningStore(session)
-                await store.archive_stale_lessons()
+                await LearningStore(session).archive_stale_lessons()
             except Exception as e:
                 log.warning("archive_stale_lessons_failed", extra={"error": str(e)})
+
+            duration = round((datetime.utcnow() - cycle_start).total_seconds(), 1)
+            _last_cycle.update({
+                "completed_at": datetime.utcnow().isoformat(),
+                "duration_sec": duration,
+                "markets": len(markets),
+                "active_markets": len(all_active),
+                "signals": len(signals_out),
+                "trades": len(trades_out),
+                "resolved": len(resolver.last_resolved),
+                "status": "ok",
+            })
 
             log.info("full_cycle_complete", extra={
                 "markets_collected": len(markets),
@@ -115,9 +155,16 @@ async def run_full_cycle() -> None:
                 "signals_generated": len(signals_out),
                 "new_trades": len(trades_out),
                 "trades_resolved": len(resolver.last_resolved),
+                "duration_sec": duration,
             })
 
     except Exception as e:
+        _last_cycle.update({
+            "completed_at": datetime.utcnow().isoformat(),
+            "duration_sec": round((datetime.utcnow() - cycle_start).total_seconds(), 1),
+            "status": "error",
+            "error": str(e),
+        })
         log.error("full_cycle_failed", extra={"error": str(e)})
 
 
@@ -128,7 +175,7 @@ def start_scheduler() -> AsyncIOScheduler:
         "interval",
         minutes=30,
         id="full_cycle",
-        max_instances=1,  # never overlap — prevents double-trades
+        max_instances=1,
     )
     scheduler.start()
     return scheduler

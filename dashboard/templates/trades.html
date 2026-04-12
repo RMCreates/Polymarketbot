@@ -27,14 +27,26 @@
   </div>
   <div class="bg-gray-900 rounded-lg p-4 border border-gray-800">
     <div class="text-xs text-gray-500 mb-1 uppercase">Avg Edge</div>
-    {% if trades | length > 0 %}
     {% set edges = trades | selectattr('edge', 'ne', None) | list %}
-    {% set avg_e = (edges | sum(attribute='edge') / edges | length) if edges else 0 %}
+    {% if edges | length > 0 %}
+    {% set avg_e = edges | sum(attribute='edge') / (edges | length) %}
     <div class="text-2xl font-bold text-blue-400">{{ "%.1f" | format(avg_e * 100) }}%</div>
     {% else %}
     <div class="text-2xl font-bold text-gray-600">—</div>
     {% endif %}
   </div>
+</div>
+
+<!-- P&L Line Chart -->
+<div class="bg-gray-900 rounded-lg border border-gray-800 p-5 mb-6">
+  <div class="flex justify-between items-center mb-4">
+    <div class="text-xs text-gray-500 uppercase font-bold tracking-wider">Cumulative P&amp;L Over Time</div>
+    <div class="text-xs text-gray-600">Populates as markets resolve</div>
+  </div>
+  <div id="chart-placeholder" class="text-center py-8 text-gray-600 text-sm hidden">
+    No resolved trades yet — chart will appear when markets close.
+  </div>
+  <canvas id="pnlChart" height="80"></canvas>
 </div>
 
 <!-- Trade table -->
@@ -69,14 +81,14 @@
           </span>
         </td>
         <td class="px-4 py-3 text-center text-gray-300">${{ "%.2f" | format(t.size_usd) }}</td>
-        <td class="px-4 py-3 text-center text-gray-300">{{ "%.3f" | format(t.entry_price) }}</td>
+        <td class="px-4 py-3 text-center text-gray-300 font-mono">{{ "%.3f" | format(t.entry_price) }}</td>
         <td class="px-4 py-3 text-center font-mono
           {% if t.current_price is not none and t.unrealized_pnl is not none and t.unrealized_pnl >= 0 %}text-green-400
           {% elif t.current_price is not none and t.unrealized_pnl is not none %}text-red-400
           {% else %}text-gray-500{% endif %}">
           {% if t.current_price is not none %}{{ "%.3f" | format(t.current_price) }}{% else %}—{% endif %}
         </td>
-        <td class="px-4 py-3 text-center text-blue-300">
+        <td class="px-4 py-3 text-center text-blue-300 font-mono">
           {% if t.fair_probability is not none %}{{ "%.3f" | format(t.fair_probability) }}{% else %}—{% endif %}
         </td>
         <td class="px-4 py-3 text-center font-mono
@@ -113,40 +125,97 @@
         <td colspan="10" class="px-6 py-5">
           <div class="grid grid-cols-1 md:grid-cols-3 gap-6 text-xs">
 
+            <!-- Signal sources breakdown -->
             <div class="space-y-3">
               <div class="text-gray-400 uppercase font-bold tracking-wider text-xs border-b border-gray-800 pb-1">
-                Signal · {{ t.provider_name }}
+                Sources · {{ t.provider_name }}
               </div>
-              <div class="space-y-1 text-gray-300">
+              {% set meta = t.signal_metadata %}
+              {% if meta.get('blend_used') == 'weighted' %}
+              <div class="space-y-1.5 text-gray-300">
+                {% if meta.get('consensus_prob') is not none %}
+                <div class="flex justify-between">
+                  <span class="text-gray-500">Metaculus / Manifold</span>
+                  <span class="font-mono text-blue-300">
+                    {{ "%.3f" | format(meta.consensus_prob) }}
+                    <span class="text-gray-600">(conf {{ "%.0f" | format((meta.get('consensus_conf') or 0) * 100) }}%)</span>
+                  </span>
+                </div>
+                {% endif %}
+                {% if meta.get('polling_avg') is not none %}
+                <div class="flex justify-between">
+                  <span class="text-gray-500">Polling average</span>
+                  <span class="font-mono">{{ "%.3f" | format(meta.polling_avg) }}</span>
+                </div>
+                {% endif %}
+                {% if meta.get('news_adjustment') is not none %}
+                <div class="flex justify-between">
+                  <span class="text-gray-500">News sentiment</span>
+                  <span class="font-mono {% if meta.news_adjustment > 0 %}text-green-400{% elif meta.news_adjustment < 0 %}text-red-400{% else %}text-gray-500{% endif %}">
+                    {{ "%+.3f" | format(meta.news_adjustment) }}
+                  </span>
+                </div>
+                {% endif %}
+                <div class="flex justify-between">
+                  <span class="text-gray-500">Market midpoint</span>
+                  <span class="font-mono">{{ "%.3f" | format(meta.get('market_midpoint') or 0) }}</span>
+                </div>
+                <div class="border-t border-gray-800 pt-1.5 mt-1">
+                  <div class="flex justify-between">
+                    <span class="text-gray-500">Blend</span>
+                    <span class="text-green-400">weighted (60% consensus, 30% poll)</span>
+                  </div>
+                  <div class="flex justify-between mt-1">
+                    <span class="text-gray-500">Fair prob →</span>
+                    <span class="font-mono text-blue-300 font-bold">{{ "%.4f" | format(t.fair_probability or 0) }}</span>
+                  </div>
+                </div>
+              </div>
+              {% else %}
+              <div class="text-yellow-400 text-xs bg-yellow-900/30 rounded p-2">
+                ⚠️ No consensus data — fallback blend used (midpoint + news only)
+              </div>
+              <div class="space-y-1.5 text-gray-300">
+                {% if meta.get('news_adjustment') is not none %}
+                <div class="flex justify-between">
+                  <span class="text-gray-500">News sentiment</span>
+                  <span class="font-mono {% if meta.news_adjustment > 0 %}text-green-400{% elif meta.news_adjustment < 0 %}text-red-400{% else %}text-gray-500{% endif %}">
+                    {{ "%+.3f" | format(meta.news_adjustment) }}
+                  </span>
+                </div>
+                {% endif %}
+                <div class="flex justify-between">
+                  <span class="text-gray-500">Market midpoint</span>
+                  <span class="font-mono">{{ "%.3f" | format(meta.get('market_midpoint') or 0) }}</span>
+                </div>
+                <div class="flex justify-between border-t border-gray-800 pt-1.5 mt-1">
+                  <span class="text-gray-500">Fair prob →</span>
+                  <span class="font-mono text-blue-300 font-bold">{{ "%.4f" | format(t.fair_probability or 0) }}</span>
+                </div>
+              </div>
+              {% endif %}
+            </div>
+
+            <!-- Signal quality -->
+            <div class="space-y-3">
+              <div class="text-gray-400 uppercase font-bold tracking-wider text-xs border-b border-gray-800 pb-1">Signal Quality</div>
+              <div class="space-y-1.5 text-gray-300">
                 <div class="flex justify-between"><span class="text-gray-500">Fair Probability</span><span class="text-blue-300 font-mono">{% if t.fair_probability is not none %}{{ "%.4f" | format(t.fair_probability) }}{% else %}—{% endif %}</span></div>
                 <div class="flex justify-between"><span class="text-gray-500">Market Mid</span><span class="font-mono">{% if t.market_midpoint is not none %}{{ "%.4f" | format(t.market_midpoint) }}{% else %}—{% endif %}</span></div>
-                <div class="flex justify-between"><span class="text-gray-500">Edge</span>
+                <div class="flex justify-between">
+                  <span class="text-gray-500">Edge</span>
                   <span class="font-mono {% if t.edge is not none and t.edge > 0 %}text-green-400{% else %}text-red-400{% endif %}">
                     {% if t.edge is not none %}{{ "%+.4f" | format(t.edge) }}{% else %}—{% endif %}
                   </span>
                 </div>
-                <div class="flex justify-between"><span class="text-gray-500">Confidence</span><span class="text-purple-300 font-mono">{% if t.signal_confidence is not none %}{{ "%.2f" | format(t.signal_confidence) }}{% else %}—{% endif %}</span></div>
+                <div class="flex justify-between"><span class="text-gray-500">Confidence</span><span class="text-purple-300 font-mono">{% if t.signal_confidence is not none %}{{ "%.0f" | format(t.signal_confidence * 100) }}%{% else %}—{% endif %}</span></div>
               </div>
             </div>
 
+            <!-- Risk checks -->
             <div class="space-y-3">
-              <div class="text-gray-400 uppercase font-bold tracking-wider text-xs border-b border-gray-800 pb-1">Research Data</div>
-              <div class="space-y-1 text-gray-300">
-                {% for k, v in t.signal_metadata.items() %}
-                <div class="flex justify-between">
-                  <span class="text-gray-500">{{ k | replace("_", " ") }}</span>
-                  <span class="font-mono text-gray-200 ml-2">{{ v if v is not none else "—" }}</span>
-                </div>
-                {% endfor %}
-                {% if not t.signal_metadata %}
-                <div class="text-gray-600 italic">No metadata</div>
-                {% endif %}
-              </div>
-            </div>
-
-            <div class="space-y-3">
-              <div class="text-gray-400 uppercase font-bold tracking-wider text-xs border-b border-gray-800 pb-1">Risk Checks</div>
-              <div class="space-y-1 text-gray-300">
+              <div class="text-gray-400 uppercase font-bold tracking-wider text-xs border-b border-gray-800 pb-1">Risk Decision</div>
+              <div class="space-y-1.5 text-gray-300">
                 <div class="flex justify-between">
                   <span class="text-gray-500">Decision</span>
                   <span class="font-bold {% if t.reasoning_trace.get('risk_approved') %}text-green-400{% else %}text-red-400{% endif %}">
@@ -154,9 +223,10 @@
                   </span>
                 </div>
                 <div class="flex justify-between"><span class="text-gray-500">Final size</span><span class="font-mono">${{ "%.2f" | format(t.reasoning_trace.get('final_size_usd', 0)) }}</span></div>
-                <div class="flex justify-between"><span class="text-gray-500">Favorable tier</span>
+                <div class="flex justify-between">
+                  <span class="text-gray-500">Tier</span>
                   <span class="{% if t.reasoning_trace.get('is_favorable_trade') %}text-yellow-400{% else %}text-gray-500{% endif %}">
-                    {{ "⭐ YES ($20 cap)" if t.reasoning_trace.get('is_favorable_trade') else "Standard ($10 cap)" }}
+                    {{ "⭐ Favorable ($20 cap)" if t.reasoning_trace.get('is_favorable_trade') else "Standard ($10 cap)" }}
                   </span>
                 </div>
                 {% for rule in t.reasoning_trace.get('risk_rules_applied', []) %}
@@ -166,6 +236,14 @@
                 <div class="text-red-400 font-mono">✗ {{ reason }}</div>
                 {% endfor %}
               </div>
+              {% if t.status == 'OPEN' %}
+              <div class="pt-2 border-t border-gray-800">
+                <button onclick="closeTrade(event, {{ t.id }})"
+                  class="w-full px-3 py-1.5 bg-red-900/60 hover:bg-red-800 text-red-300 text-xs rounded border border-red-800 transition-colors">
+                  Force Close at Current Price
+                </button>
+              </div>
+              {% endif %}
             </div>
 
           </div>
@@ -174,7 +252,7 @@
       {% else %}
       <tr>
         <td colspan="10" class="px-4 py-12 text-center text-gray-600">
-          No trades yet. Start the bot with <code class="text-gray-400">python main.py</code> to begin paper trading.
+          No trades yet. The bot places paper trades every 30 min when it finds a valid signal.
         </td>
       </tr>
       {% endfor %}
@@ -188,5 +266,90 @@ function toggleReason(id) {
   const row = document.getElementById('reason-' + id);
   row.classList.toggle('hidden');
 }
+
+async function closeTrade(event, tradeId) {
+  event.stopPropagation();
+  if (!confirm('Force close this trade at current market price?')) return;
+  const btn = event.target;
+  btn.textContent = 'Closing...';
+  btn.disabled = true;
+  try {
+    const resp = await fetch(`/api/trades/${tradeId}/close`, { method: 'POST' });
+    const data = await resp.json();
+    if (data.error) {
+      alert('Error: ' + data.error);
+      btn.textContent = 'Force Close at Current Price';
+      btn.disabled = false;
+    } else {
+      location.reload();
+    }
+  } catch (e) {
+    alert('Request failed');
+    btn.textContent = 'Force Close at Current Price';
+    btn.disabled = false;
+  }
+}
+
+// P&L Chart
+async function loadChart() {
+  const resp = await fetch('/api/performance');
+  const data = await resp.json();
+  const canvas = document.getElementById('pnlChart');
+  const placeholder = document.getElementById('chart-placeholder');
+
+  if (!data.dates || data.dates.length === 0) {
+    canvas.classList.add('hidden');
+    placeholder.classList.remove('hidden');
+    return;
+  }
+
+  const isPositive = data.current_pnl >= 0;
+  const lineColor = isPositive ? '#34d399' : '#f87171';
+
+  new Chart(canvas, {
+    type: 'line',
+    data: {
+      labels: data.dates,
+      datasets: [{
+        label: 'Cumulative P&L ($)',
+        data: data.cumulative_pnl,
+        borderColor: lineColor,
+        backgroundColor: isPositive ? 'rgba(52,211,153,0.08)' : 'rgba(248,113,113,0.08)',
+        borderWidth: 2,
+        pointRadius: 3,
+        pointBackgroundColor: lineColor,
+        fill: true,
+        tension: 0.3,
+      }]
+    },
+    options: {
+      responsive: true,
+      plugins: {
+        legend: { display: false },
+        tooltip: {
+          callbacks: {
+            label: ctx => `$${ctx.parsed.y.toFixed(2)}`
+          }
+        }
+      },
+      scales: {
+        x: {
+          ticks: { color: '#6b7280', font: { size: 10 } },
+          grid: { color: '#1f2937' }
+        },
+        y: {
+          ticks: {
+            color: '#6b7280',
+            font: { size: 10 },
+            callback: v => `$${v}`
+          },
+          grid: { color: '#1f2937' }
+        }
+      }
+    }
+  });
+}
+
+loadChart();
 </script>
 {% endblock %}

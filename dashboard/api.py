@@ -1,8 +1,11 @@
 from __future__ import annotations
+import time
+import httpx
+from datetime import datetime, timedelta
 from sqlalchemy import select, func, desc
 from sqlalchemy.ext.asyncio import AsyncSession
 from db.models import Trade, Signal, Market, OrderBookSnapshot, PriceSnapshot, LearningEntry
-from datetime import datetime, timedelta
+from config.settings import settings
 
 
 async def get_trades_with_signals(session: AsyncSession, limit: int = 100) -> list[dict]:
@@ -15,7 +18,6 @@ async def get_trades_with_signals(session: AsyncSession, limit: int = 100) -> li
     )
     rows = []
     for trade, signal, market in result:
-        # Compute unrealized P&L for open trades using latest price snapshot
         current_price = None
         unrealized_pnl = None
         if trade.status == "OPEN":
@@ -64,31 +66,37 @@ async def get_system_status(session: AsyncSession) -> dict:
     signals_today = (await session.execute(
         select(func.count(Signal.id)).where(Signal.created_at >= today)
     )).scalar() or 0
-    avg_edge_row = await session.execute(
+    avg_edge = float((await session.execute(
         select(func.avg(Signal.edge)).where(Signal.created_at >= today)
-    )
-    avg_edge = float(avg_edge_row.scalar() or 0.0)
+    )).scalar() or 0.0)
     trades_open = (await session.execute(
         select(func.count(Trade.id)).where(Trade.status == "OPEN", Trade.is_paper == True)
     )).scalar() or 0
     trades_today = (await session.execute(
         select(func.count(Trade.id)).where(Trade.placed_at >= today, Trade.is_paper == True)
     )).scalar() or 0
-    total_exposure_row = await session.execute(
+    total_exposure = float((await session.execute(
         select(func.sum(Trade.size_usd)).where(Trade.status == "OPEN", Trade.is_paper == True)
-    )
-    total_exposure = float(total_exposure_row.scalar() or 0.0)
-    total_pnl_row = await session.execute(
+    )).scalar() or 0.0)
+    total_pnl = float((await session.execute(
         select(func.sum(Trade.pnl_usd)).where(Trade.is_paper == True, Trade.pnl_usd.isnot(None))
-    )
-    total_pnl = float(total_pnl_row.scalar() or 0.0)
-    ob_count = (await session.execute(
+    )).scalar() or 0.0)
+
+    # OB snapshots — show today count, fallback to total if 0
+    ob_today = (await session.execute(
         select(func.count(OrderBookSnapshot.id)).where(OrderBookSnapshot.captured_at >= today)
     )).scalar() or 0
+    if ob_today == 0:
+        ob_total = (await session.execute(
+            select(func.count(OrderBookSnapshot.id))
+        )).scalar() or 0
+        ob_display = f"0 today ({ob_total} total)"
+    else:
+        ob_display = str(ob_today)
 
     return {
         "markets_tracked": markets_count,
-        "orderbook_snapshots_today": ob_count,
+        "orderbook_snapshots_today": ob_display,
         "signals_today": signals_today,
         "avg_edge_today": round(avg_edge, 4),
         "open_positions": trades_open,
@@ -98,8 +106,81 @@ async def get_system_status(session: AsyncSession) -> dict:
     }
 
 
+async def get_performance_data(session: AsyncSession) -> dict:
+    resolved = list((await session.execute(
+        select(Trade)
+        .where(Trade.is_paper == True, Trade.status == "RESOLVED", Trade.pnl_usd.isnot(None))
+        .order_by(Trade.closed_at)
+    )).scalars())
+
+    dates, cumulative = [], []
+    running = 0.0
+    for t in resolved:
+        running += t.pnl_usd
+        dates.append(t.closed_at.strftime("%m/%d %H:%M") if t.closed_at else "")
+        cumulative.append(round(running, 2))
+
+    return {"dates": dates, "cumulative_pnl": cumulative, "current_pnl": round(running, 2)}
+
+
+async def close_paper_trade(session: AsyncSession, trade_id: int) -> dict:
+    trade = await session.get(Trade, trade_id)
+    if not trade or trade.status != "OPEN" or not trade.is_paper:
+        return {"error": "Trade not found or not closeable"}
+
+    latest_snap = (await session.execute(
+        select(PriceSnapshot)
+        .where(PriceSnapshot.market_id == trade.market_id)
+        .order_by(PriceSnapshot.captured_at.desc())
+        .limit(1)
+    )).scalar_one_or_none()
+
+    if latest_snap:
+        exit_price = latest_snap.yes_price if "YES" in trade.side else latest_snap.no_price
+    else:
+        exit_price = trade.entry_price  # fallback: close at entry (0 P&L)
+
+    direction = 1 if "YES" in trade.side else -1
+    trade.exit_price = round(exit_price, 4)
+    trade.pnl_usd = round((exit_price - trade.entry_price) * trade.size_usd * direction, 4)
+    trade.status = "RESOLVED"
+    trade.closed_at = datetime.utcnow()
+
+    market = await session.get(Market, trade.market_id)
+    if market:
+        from learning.store import LearningStore
+        await LearningStore(session).record_trade_resolved(trade, market)
+
+    await session.commit()
+    return {"status": "closed", "pnl_usd": trade.pnl_usd, "exit_price": trade.exit_price}
+
+
+async def check_source_health() -> dict:
+    checks = [
+        ("metaculus", "https://www.metaculus.com/api2/questions/?limit=1"),
+        ("manifold",  "https://api.manifold.markets/v0/markets?limit=1"),
+    ]
+    news_key = settings.news_api_key.get_secret_value()
+    if news_key:
+        checks.append(("newsapi", f"https://newsapi.org/v2/top-headlines?country=us&pageSize=1&apiKey={news_key}"))
+    else:
+        checks.append(("newsapi", None))
+
+    sources = {}
+    async with httpx.AsyncClient(timeout=5) as client:
+        for name, url in checks:
+            if url is None:
+                sources[name] = {"ok": False, "ms": None, "note": "no API key"}
+                continue
+            t0 = time.monotonic()
+            try:
+                r = await client.get(url)
+                sources[name] = {"ok": r.status_code < 400, "ms": round((time.monotonic() - t0) * 1000)}
+            except Exception:
+                sources[name] = {"ok": False, "ms": None}
+    return sources
+
+
 async def get_learning_summary(session: AsyncSession) -> dict:
-    """Data for the /learning Teaching Center dashboard page."""
     from learning.store import LearningStore
-    store = LearningStore(session)
-    return await store.get_performance_summary()
+    return await LearningStore(session).get_performance_summary()

@@ -1,13 +1,68 @@
 {% extends "base.html" %}
 {% block title %}System{% endblock %}
 {% block content %}
-<div class="mb-6">
-  <h1 class="text-2xl font-bold text-white mb-1">System Status</h1>
-  <p class="text-gray-400 text-sm">Live pipeline view. Auto-refreshes every 30s.</p>
+<div class="flex items-center justify-between mb-6">
+  <div>
+    <h1 class="text-2xl font-bold text-white mb-1">System Status</h1>
+    <p class="text-gray-400 text-sm">Live pipeline view. Auto-refreshes every 30s.</p>
+  </div>
+  <!-- Pause / Resume button -->
+  <div>
+    {% if bot_paused %}
+    <button onclick="resumeBot()" class="px-4 py-2 bg-red-900/60 hover:bg-red-800 text-red-300 border border-red-700 rounded-lg text-sm font-bold transition-colors">
+      ⏸ PAUSED — Click to Resume
+    </button>
+    {% else %}
+    <button onclick="pauseBot()" class="px-4 py-2 bg-green-900/40 hover:bg-green-900/70 text-green-400 border border-green-800 rounded-lg text-sm font-bold transition-colors">
+      ▶ RUNNING — Click to Pause
+    </button>
+    {% endif %}
+  </div>
 </div>
 
+<!-- Last cycle info -->
+{% if last_cycle %}
+<div class="bg-gray-900 rounded-lg border border-gray-800 px-5 py-3 mb-6 flex flex-wrap gap-6 text-xs">
+  <div>
+    <span class="text-gray-500 uppercase">Last Cycle</span>
+    <span class="ml-2 text-white font-mono" id="cycle-time">{{ last_cycle.get('completed_at', '—')[:16] | replace('T', ' ') }}</span>
+  </div>
+  <div>
+    <span class="text-gray-500 uppercase">Duration</span>
+    <span class="ml-2 text-white font-mono">{{ last_cycle.get('duration_sec', '—') }}s</span>
+  </div>
+  <div>
+    <span class="text-gray-500 uppercase">Markets</span>
+    <span class="ml-2 text-blue-300 font-mono">{{ last_cycle.get('markets', '—') }}</span>
+  </div>
+  <div>
+    <span class="text-gray-500 uppercase">Signals</span>
+    <span class="ml-2 text-purple-300 font-mono">{{ last_cycle.get('signals', '—') }}</span>
+  </div>
+  <div>
+    <span class="text-gray-500 uppercase">Trades</span>
+    <span class="ml-2 text-yellow-300 font-mono">{{ last_cycle.get('trades', '—') }}</span>
+  </div>
+  <div>
+    <span class="text-gray-500 uppercase">Resolved</span>
+    <span class="ml-2 text-green-300 font-mono">{{ last_cycle.get('resolved', '—') }}</span>
+  </div>
+  <div class="ml-auto">
+    {% if last_cycle.get('status') == 'ok' %}
+    <span class="text-green-400">● OK</span>
+    {% else %}
+    <span class="text-red-400">● ERROR: {{ last_cycle.get('error', '')[:60] }}</span>
+    {% endif %}
+  </div>
+</div>
+{% else %}
+<div class="bg-gray-900 rounded-lg border border-gray-800 px-5 py-3 mb-6 text-xs text-gray-600">
+  No cycle data yet — first cycle runs on startup (takes ~30s).
+</div>
+{% endif %}
+
 <!-- Pipeline flow -->
-<div class="flex items-center gap-2 mb-8 overflow-x-auto pb-3">
+<div class="flex items-center gap-2 mb-6 overflow-x-auto pb-3">
   <div class="flex-shrink-0 bg-gray-900 border border-blue-800 rounded-lg p-4 w-40">
     <div class="text-blue-400 font-bold text-xs mb-2">① DATA</div>
     <div class="text-gray-400 text-xs leading-relaxed">Polymarket Gamma + CLOB APIs</div>
@@ -35,7 +90,15 @@
   <div class="text-gray-600 text-xl flex-shrink-0">→</div>
   <div class="flex-shrink-0 bg-gray-900 border border-red-900 rounded-lg p-4 w-40 opacity-40">
     <div class="text-red-400 font-bold text-xs mb-2">⑥ LIVE 🔒</div>
-    <div class="text-gray-500 text-xs leading-relaxed">Locked. 30+ resolved paper trades required.</div>
+    <div class="text-gray-500 text-xs leading-relaxed">Locked. 30+ resolved trades required.</div>
+  </div>
+</div>
+
+<!-- Signal source health -->
+<div class="bg-gray-900 rounded-lg border border-gray-800 p-4 mb-6">
+  <div class="text-xs text-gray-500 uppercase font-bold tracking-wider mb-3">Signal Source Health</div>
+  <div id="source-health" class="flex gap-4 flex-wrap">
+    <div class="text-xs text-gray-600">Checking sources...</div>
   </div>
 </div>
 
@@ -99,9 +162,39 @@
     </div>
   </div>
   <div class="flex justify-between text-xs text-gray-600 mt-1">
-    <span>$0</span>
-    <span>$50</span>
-    <span>$100</span>
+    <span>$0</span><span>$50</span><span>$100</span>
   </div>
 </div>
+{% endblock %}
+{% block scripts %}
+<script>
+async function pauseBot() {
+  await fetch('/api/bot/pause', { method: 'POST' });
+  location.reload();
+}
+async function resumeBot() {
+  await fetch('/api/bot/resume', { method: 'POST' });
+  location.reload();
+}
+
+async function loadSourceHealth() {
+  const el = document.getElementById('source-health');
+  try {
+    const resp = await fetch('/api/sources/health');
+    const data = await resp.json();
+    el.innerHTML = Object.entries(data).map(([name, s]) => `
+      <div class="flex items-center gap-2 bg-gray-800 rounded px-3 py-2">
+        <span class="w-2 h-2 rounded-full ${s.ok ? 'bg-green-400' : 'bg-red-500'}"></span>
+        <span class="text-gray-300 text-xs font-bold uppercase">${name}</span>
+        <span class="text-gray-500 text-xs">${s.ms != null ? s.ms + 'ms' : s.note || 'unreachable'}</span>
+      </div>
+    `).join('');
+  } catch(e) {
+    el.innerHTML = '<div class="text-xs text-gray-600">Could not reach health endpoint</div>';
+  }
+}
+
+loadSourceHealth();
+setInterval(loadSourceHealth, 60000);
+</script>
 {% endblock %}

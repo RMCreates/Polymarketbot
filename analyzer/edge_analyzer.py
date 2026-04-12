@@ -76,6 +76,15 @@ async def run_analysis_cycle(session: AsyncSession, markets: list[Market]) -> li
                 "market_mid": mid,
                 "provider": result.provider_name,
             })
+            try:
+                from notifications.telegram import send_alert
+                await send_alert(
+                    f"⚠️ <b>UNUSUAL SIGNAL REJECTED</b>\n"
+                    f"Market: <i>{market.question[:60]}</i>\n"
+                    f"Edge: {edge*100:.1f}% (limit: 35%) — likely data error, skipped."
+                )
+            except Exception:
+                pass  # never let alert failure break the cycle
             continue
 
         sig = Signal(

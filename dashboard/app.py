@@ -1,12 +1,20 @@
 from fastapi import FastAPI, Request
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.templating import Jinja2Templates
 from pathlib import Path
 from db.engine import AsyncSessionLocal
-from dashboard.api import get_trades_with_signals, get_system_status, get_learning_summary
+from dashboard.api import (
+    get_trades_with_signals,
+    get_system_status,
+    get_performance_data,
+    close_paper_trade,
+    check_source_health,
+    get_learning_summary,
+)
 
 app = FastAPI(title="Polymarket Bot Dashboard", docs_url=None, redoc_url=None)
 templates = Jinja2Templates(directory=str(Path(__file__).parent / "templates"))
+
 
 @app.get("/", response_class=HTMLResponse)
 async def index(request: Request):
@@ -14,17 +22,26 @@ async def index(request: Request):
         trades = await get_trades_with_signals(session)
     return templates.TemplateResponse("trades.html", {"request": request, "trades": trades})
 
+
 @app.get("/trades", response_class=HTMLResponse)
 async def trades_page(request: Request):
     async with AsyncSessionLocal() as session:
         trades = await get_trades_with_signals(session)
     return templates.TemplateResponse("trades.html", {"request": request, "trades": trades})
 
+
 @app.get("/system", response_class=HTMLResponse)
 async def system_page(request: Request):
     async with AsyncSessionLocal() as session:
         status = await get_system_status(session)
-    return templates.TemplateResponse("system.html", {"request": request, "status": status})
+    from scheduler.runner import get_last_cycle, is_paused
+    return templates.TemplateResponse("system.html", {
+        "request": request,
+        "status": status,
+        "last_cycle": get_last_cycle(),
+        "bot_paused": is_paused(),
+    })
+
 
 @app.get("/learning", response_class=HTMLResponse)
 async def learning_page(request: Request):
@@ -32,15 +49,57 @@ async def learning_page(request: Request):
         summary = await get_learning_summary(session)
     return templates.TemplateResponse("learning.html", {"request": request, "summary": summary})
 
+
+# ── JSON API endpoints ────────────────────────────────────────────────────────
+
 @app.get("/api/status")
 async def api_status():
     async with AsyncSessionLocal() as session:
         return await get_system_status(session)
 
+
 @app.get("/api/trades")
 async def api_trades():
     async with AsyncSessionLocal() as session:
         return await get_trades_with_signals(session, limit=50)
+
+
+@app.get("/api/performance")
+async def api_performance():
+    async with AsyncSessionLocal() as session:
+        return await get_performance_data(session)
+
+
+@app.post("/api/trades/{trade_id}/close")
+async def api_close_trade(trade_id: int):
+    async with AsyncSessionLocal() as session:
+        return await close_paper_trade(session, trade_id)
+
+
+@app.get("/api/sources/health")
+async def api_sources_health():
+    return await check_source_health()
+
+
+@app.post("/api/bot/pause")
+async def api_pause_bot():
+    from scheduler.runner import set_paused
+    set_paused(True)
+    return {"status": "paused"}
+
+
+@app.post("/api/bot/resume")
+async def api_resume_bot():
+    from scheduler.runner import set_paused
+    set_paused(False)
+    return {"status": "running"}
+
+
+@app.get("/api/bot/status")
+async def api_bot_status():
+    from scheduler.runner import is_paused, get_last_cycle
+    return {"paused": is_paused(), "last_cycle": get_last_cycle()}
+
 
 @app.get("/api/learning")
 async def api_learning():
