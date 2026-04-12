@@ -52,7 +52,8 @@ class PoliticsSignal:
         Returns a sentiment score -0.1 to +0.1 based on headline analysis.
         Requires NEWS_API_KEY env var. Returns 0.0 if not available.
         """
-        api_key = os.getenv("NEWS_API_KEY")
+        from config.settings import settings
+        api_key = settings.news_api_key.get_secret_value()
         if not api_key:
             return 0.0
         try:

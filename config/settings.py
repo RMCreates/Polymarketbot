@@ -33,4 +33,8 @@ class Settings(BaseSettings):
 
     signal_provider: str = "null_signal"
 
+    # External API keys (optional — bot degrades gracefully without them)
+    brave_api_key: SecretStr = SecretStr("")
+    news_api_key: SecretStr = SecretStr("")
+
 settings = Settings()
