@@ -10,6 +10,7 @@ from dashboard.api import (
     close_paper_trade,
     check_source_health,
     get_learning_summary,
+    get_session_stats,
 )
 
 app = FastAPI(title="Polymarket Bot Dashboard", docs_url=None, redoc_url=None)
@@ -105,3 +106,18 @@ async def api_bot_status():
 async def api_learning():
     async with AsyncSessionLocal() as session:
         return await get_learning_summary(session)
+
+
+@app.get("/api/sessions")
+async def api_sessions():
+    async with AsyncSessionLocal() as session:
+        return await get_session_stats(session)
+
+
+# /paper-trades is the canonical URL for the paper trading view.
+# /trades will become live trades when live_trading=True.
+@app.get("/paper-trades", response_class=HTMLResponse)
+async def paper_trades_page(request: Request):
+    async with AsyncSessionLocal() as session:
+        trades = await get_trades_with_signals(session)
+    return templates.TemplateResponse("trades.html", {"request": request, "trades": trades})

@@ -5,6 +5,7 @@ from datetime import datetime, timedelta
 from sqlalchemy import select, func, desc
 from sqlalchemy.ext.asyncio import AsyncSession
 from db.models import Trade, Signal, Market, OrderBookSnapshot, PriceSnapshot, LearningEntry
+from signals.market_categorizer import session_for_hours, categorize_market
 from config.settings import settings
 
 
@@ -35,6 +36,26 @@ async def get_trades_with_signals(session: AsyncSession, limit: int = 100) -> li
                 )
 
         meta = signal.metadata_json if signal else {}
+        trace = trade.reasoning_trace or {}
+
+        # Determine session label
+        session_label = (
+            meta.get("session")
+            or trace.get("session")
+            or (session_for_hours(
+                    (market.closes_at - datetime.utcnow()).total_seconds() / 3600,
+                    market.question
+                ) if market.closes_at and market.closes_at > datetime.utcnow()
+                else categorize_market(market.question))
+        )
+
+        # Hours to close
+        now = datetime.utcnow()
+        if market.closes_at and market.closes_at > now:
+            hours_to_close = round((market.closes_at - now).total_seconds() / 3600, 1)
+        else:
+            hours_to_close = None
+
         pnl = trade.pnl_usd
         if trade.status == "OPEN":
             outcome_label = "OPEN"
@@ -63,13 +84,16 @@ async def get_trades_with_signals(session: AsyncSession, limit: int = 100) -> li
             "is_paper": trade.is_paper,
             "fair_probability": signal.fair_probability if signal else None,
             "market_midpoint": signal.market_midpoint if signal else None,
-            "edge": f"{round(signal.edge * 100, 2)}%" if signal else None,
+            "edge": round(signal.edge, 6) if signal else None,
             "signal_confidence": round(signal.confidence, 2) if signal else None,
             "provider_name": signal.provider_name if signal else "unknown",
             "blend_used": meta.get("blend_used"),
             "sources_used": meta.get("sources_used", []),
             "signal_metadata": meta,
-            "reasoning_trace": trade.reasoning_trace or {},
+            "reasoning_trace": trace,
+            "session": session_label,
+            "closes_at": market.closes_at.strftime("%m/%d %H:%M") if market.closes_at else None,
+            "hours_to_close": hours_to_close,
         })
     return rows
 
@@ -216,3 +240,71 @@ async def check_source_health() -> dict:
 async def get_learning_summary(session: AsyncSession) -> dict:
     from learning.store import LearningStore
     return await LearningStore(session).get_performance_summary()
+
+
+async def get_session_stats(db: AsyncSession) -> dict:
+    """Per-session capital, exposure, P&L and win rate."""
+    from paper_trader.paper_trader import ALL_SESSIONS, SESSION_CAPITAL, _get_trade_session
+
+    # Load all paper trades + markets
+    open_rows = list((await db.execute(
+        select(Trade, Market)
+        .join(Market, Trade.market_id == Market.id)
+        .where(Trade.is_paper == True, Trade.status == "OPEN")
+    )).all())
+
+    resolved_rows = list((await db.execute(
+        select(Trade, Market)
+        .join(Market, Trade.market_id == Market.id)
+        .where(Trade.is_paper == True, Trade.status == "RESOLVED", Trade.pnl_usd.isnot(None))
+    )).all())
+
+    session_exposure: dict = {s: 0.0 for s in ALL_SESSIONS}
+    session_pnl: dict = {s: 0.0 for s in ALL_SESSIONS}
+    session_open_count: dict = {s: 0 for s in ALL_SESSIONS}
+    session_wins: dict = {s: 0 for s in ALL_SESSIONS}
+    session_losses: dict = {s: 0 for s in ALL_SESSIONS}
+
+    for t, m in open_rows:
+        s = _get_trade_session(t, m)
+        session_exposure[s] = session_exposure.get(s, 0.0) + t.size_usd
+        session_open_count[s] = session_open_count.get(s, 0) + 1
+
+    for t, m in resolved_rows:
+        s = _get_trade_session(t, m)
+        pnl = t.pnl_usd or 0.0
+        session_pnl[s] = session_pnl.get(s, 0.0) + pnl
+        if pnl > 0:
+            session_wins[s] = session_wins.get(s, 0) + 1
+        elif pnl < 0:
+            session_losses[s] = session_losses.get(s, 0) + 1
+
+    result = {}
+    SESSION_LABELS = {
+        "sports": "Sports",
+        "politics": "Politics",
+        "crypto": "Crypto",
+        "longterm": "Long-term",
+        "daily": "Daily",
+    }
+    for s in ALL_SESSIONS:
+        cap = SESSION_CAPITAL.get(s, settings.session_capital_usd)
+        exposure = round(session_exposure[s], 2)
+        pnl = round(session_pnl[s], 2)
+        available = round(cap + pnl - exposure, 2)
+        wins = session_wins[s]
+        losses = session_losses[s]
+        total_resolved = wins + losses
+        win_rate = round(wins / total_resolved, 3) if total_resolved > 0 else None
+        result[s] = {
+            "label": SESSION_LABELS.get(s, s.title()),
+            "capital": cap,
+            "exposure_usd": exposure,
+            "pnl_usd": pnl,
+            "available_usd": available,
+            "open_trades": session_open_count[s],
+            "wins": wins,
+            "losses": losses,
+            "win_rate": win_rate,
+        }
+    return result

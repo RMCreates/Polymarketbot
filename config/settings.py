@@ -29,9 +29,22 @@ class Settings(BaseSettings):
     min_liquidity_usd: float = 1000.0
     max_spread_pct: float = 0.05
     min_signal_confidence: float = 0.05
-    min_hours_to_close: float = 2.0
 
-    signal_provider: str = "politics_signal"
+    # Time windows for each session (hours)
+    min_hours_to_close: float = 2.0         # minimum time left — don't trade expiring soon
+    daily_max_hours: float = 48.0           # daily session: closes within 48h
+    weekly_min_hours: float = 48.0          # weekly sessions: at least 2 days out
+    weekly_max_hours: float = 168.0         # weekly sessions: max 7 days out
+    longterm_min_hours: float = 168.0       # long-term: minimum 7 days out
+    longterm_max_hours: float = 8760.0      # long-term: max 1 year
+
+    # Per-session capital
+    session_capital_usd: float = 100.0       # per weekly session × 3
+    daily_session_capital_usd: float = 25.0  # daily pocket
+    longterm_session_capital_usd: float = 100.0  # long-term pocket
+    daily_max_trades: int = 3                # max daily pocket trades per calendar day
+
+    signal_provider: str = "combined_signal"
 
     # External API keys (optional — bot degrades gracefully without them)
     brave_api_key: SecretStr = SecretStr("")

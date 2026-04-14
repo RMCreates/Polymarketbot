@@ -6,6 +6,17 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from db.models import Market, PriceSnapshot
 from config.settings import settings
 from datetime import datetime
+from typing import Optional
+
+
+def _parse_date(raw) -> Optional[datetime]:
+    """Parse Gamma API endDate string into a naive UTC datetime."""
+    if not raw:
+        return None
+    try:
+        return datetime.fromisoformat(str(raw).replace("Z", "+00:00")).replace(tzinfo=None)
+    except Exception:
+        return None
 
 
 def _parse_token_ids(raw) -> list:
@@ -71,6 +82,9 @@ class GammaCollector:
                 if existing.yes_token_id in ("", "[") and len(token_ids) >= 2:
                     existing.yes_token_id = token_ids[0]
                     existing.no_token_id = token_ids[1]
+                # Populate closes_at if not yet set
+                if existing.closes_at is None:
+                    existing.closes_at = _parse_date(item.get("endDate"))
                 markets.append(existing)
             else:
                 market = Market(
@@ -82,6 +96,7 @@ class GammaCollector:
                     volume_usd=float(item.get("volume", 0) or 0),
                     liquidity_usd=float(item.get("liquidity", 0) or 0),
                     is_active=item.get("active", True),
+                    closes_at=_parse_date(item.get("endDate")),
                 )
                 self.session.add(market)
                 markets.append(market)

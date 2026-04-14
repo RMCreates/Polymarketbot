@@ -25,7 +25,7 @@
 <div class="bg-gray-900 rounded-lg border border-gray-800 px-5 py-3 mb-6 flex flex-wrap gap-6 text-xs">
   <div>
     <span class="text-gray-500 uppercase">Last Cycle</span>
-    <span class="ml-2 text-white font-mono" id="cycle-time">{{ last_cycle.get('completed_at', '—')[:16] | replace('T', ' ') }}</span>
+    <span class="ml-2 text-white font-mono" id="cycle-time">{{ last_cycle.get('completed_at', '—') }}</span>
   </div>
   <div>
     <span class="text-gray-500 uppercase">Duration</span>

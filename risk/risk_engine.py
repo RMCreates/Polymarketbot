@@ -1,5 +1,10 @@
 from dataclasses import dataclass, field
 from config.settings import settings
+from observability.logger import get_logger
+
+log = get_logger(__name__)
+
+BOOTSTRAP_THRESHOLD = 30  # resolved trades needed before normal rules apply
 
 @dataclass
 class TradeProposal:
@@ -25,18 +30,27 @@ class DefaultRiskEngine:
         proposal: TradeProposal,
         current_exposure_usd: float,
         open_positions: list[dict],
+        resolved_trade_count: int = 0,
     ) -> RiskDecision:
         rejections = []
         applied = []
 
-        # R1: minimum edge threshold
-        applied.append("R1_edge")
-        if proposal.edge < settings.min_edge_threshold:
+        bootstrap = resolved_trade_count < BOOTSTRAP_THRESHOLD
+        if bootstrap:
+            log.info("bootstrap_mode_active", extra={
+                "resolved_trades": resolved_trade_count,
+                "threshold": BOOTSTRAP_THRESHOLD,
+            })
+
+        # R1: minimum edge threshold (relaxed in bootstrap)
+        min_edge = 0.005 if bootstrap else settings.min_edge_threshold
+        applied.append(f"R1_edge({'bootstrap' if bootstrap else 'normal'})")
+        if proposal.edge < min_edge:
             rejections.append(
-                f"Edge {proposal.edge:.4f} below minimum {settings.min_edge_threshold}"
+                f"Edge {proposal.edge:.4f} below minimum {min_edge}"
             )
 
-        # R5: total exposure cap
+        # R5: total exposure cap (always enforced)
         applied.append("R5_total_exposure")
         if current_exposure_usd + proposal.proposed_size_usd > settings.max_total_exposure_usd:
             rejections.append(
@@ -45,27 +59,32 @@ class DefaultRiskEngine:
                 f"> ${settings.max_total_exposure_usd:.2f}"
             )
 
-        # R6: signal confidence minimum
-        applied.append("R6_confidence")
-        if proposal.signal_confidence < settings.min_signal_confidence:
-            rejections.append(
-                f"Signal confidence {proposal.signal_confidence:.2f} "
-                f"below minimum {settings.min_signal_confidence}"
-            )
+        # R6: signal confidence minimum (skipped in bootstrap)
+        if not bootstrap:
+            applied.append("R6_confidence")
+            if proposal.signal_confidence < settings.min_signal_confidence:
+                rejections.append(
+                    f"Signal confidence {proposal.signal_confidence:.2f} "
+                    f"below minimum {settings.min_signal_confidence}"
+                )
+        else:
+            applied.append("R6_confidence_skipped_bootstrap")
 
-        # R4: tiered position size cap (reduce, not reject)
-        # High-conviction: edge >= 8% AND confidence >= 70% → cap $20, else cap $10
+        # R4: tiered position size cap (bootstrap gets $15 standard cap)
         applied.append("R4_size_cap")
         is_favorable = (
             proposal.edge >= settings.favorable_edge_threshold
             and proposal.signal_confidence >= settings.favorable_confidence_threshold
         )
-        size_cap = (
-            settings.max_favorable_position_usd if is_favorable
-            else settings.max_single_position_usd
-        )
+        if bootstrap:
+            size_cap = 15.0 if not is_favorable else settings.max_favorable_position_usd
+        else:
+            size_cap = (
+                settings.max_favorable_position_usd if is_favorable
+                else settings.max_single_position_usd
+            )
         final_size = min(proposal.proposed_size_usd, size_cap)
-        applied.append(f"R4_tier={'favorable' if is_favorable else 'standard'}")
+        applied.append(f"R4_tier={'favorable' if is_favorable else ('bootstrap_standard' if bootstrap else 'standard')}")
 
         approved = len(rejections) == 0
         return RiskDecision(

@@ -5,6 +5,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from db.models import Signal, Market, OrderBookSnapshot, PriceSnapshot
 from signals.registry import get as get_provider
+from signals.market_categorizer import session_for_hours
 from config.settings import settings
 from observability.logger import get_logger
 
@@ -54,6 +55,16 @@ async def run_analysis_cycle(session: AsyncSession, markets: list[Market]) -> li
                 })
                 continue
 
+        # Time-to-close filter: only trade markets within our session windows
+        if market.closes_at is None:
+            continue  # close date unknown — skip until next collection populates it
+        hours_left = (market.closes_at - datetime.utcnow()).total_seconds() / 3600
+        if hours_left < settings.min_hours_to_close:
+            continue  # expires too soon
+        if hours_left > settings.longterm_max_hours:
+            log.debug("market_beyond_1yr", extra={"market_id": market.id, "hours": round(hours_left)})
+            continue  # beyond 1-year cap
+
         # Price history (last 50 snapshots)
         history_result = await session.execute(
             select(PriceSnapshot)
@@ -87,12 +98,16 @@ async def run_analysis_cycle(session: AsyncSession, markets: list[Market]) -> li
                 pass  # never let alert failure break the cycle
             continue
 
+        # Tag signal with session label + hours_to_close for paper trader routing
+        session_label = session_for_hours(hours_left, market.question)
+        enriched_meta = {**(result.metadata or {}), "session": session_label, "hours_to_close": round(hours_left, 1)}
+
         sig = Signal(
             market_id=market.id,
             provider_name=result.provider_name,
             fair_probability=result.fair_probability,
             confidence=result.confidence,
-            metadata_json=result.metadata,
+            metadata_json=enriched_meta,
             market_midpoint=mid,
             edge=edge,
         )

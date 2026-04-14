@@ -59,7 +59,7 @@ async def run_full_cycle() -> None:
             )).scalars())
 
             # ── Stage 3: Signal engine ────────────────────────────────────────
-            import signals.plugins.politics_signal  # triggers self-registration
+            import signals.plugins.combined_signal  # triggers self-registration
             from analyzer.edge_analyzer import run_analysis_cycle
 
             signals_out = await run_analysis_cycle(session, all_active)
