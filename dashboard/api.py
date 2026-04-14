@@ -23,21 +23,35 @@ def _build_reasoning_summary(meta: dict, trace: dict, side: str) -> dict:
     direction = "YES" if "YES" in side else "NO"
 
     momentum_dir = "climbing" if momentum_edge > 0 else "falling"
-    ob_dir = "more buyers than sellers" if ob_imbalance > 0 else "more sellers than buyers"
+    ob_skew = "buyer-heavy" if ob_imbalance > 0 else "seller-heavy"
     price_view = "underpriced" if edge_val > 0 else "overpriced"
+    edge_cents = abs(edge_val * 100)
+    mom_pct = abs(momentum_edge * 100)
+    ob_pct = abs(ob_imbalance * 100)
 
     if blend == "manifold_weighted":
         headline = (
-            f"Price has been {momentum_dir} and external prediction markets back this up — "
-            f"the market looks {price_view} at {mid*100:.0f}¢."
+            f"Price has been {momentum_dir} ({mom_pct:.1f}% momentum) and external prediction "
+            f"markets agree — the market looks {price_view} by {edge_cents:.1f}¢ vs its current {mid*100:.0f}¢."
         )
     elif blend == "internal":
-        headline = (
-            f"Price has been {momentum_dir} and the order book shows {ob_dir} — "
-            f"the market looks {price_view} at {mid*100:.0f}¢."
-        )
+        if abs(momentum_edge) > 0.001 and abs(ob_imbalance) > 0.01:
+            headline = (
+                f"Price has been {momentum_dir} ({mom_pct:.1f}% momentum) and the order book is "
+                f"{ob_pct:.0f}% {ob_skew} — the market looks {price_view} by {edge_cents:.1f}¢."
+            )
+        elif abs(momentum_edge) > 0.001:
+            headline = (
+                f"Price has been {momentum_dir} with {mom_pct:.1f}% momentum — "
+                f"the market looks {price_view} by {edge_cents:.1f}¢ vs current price of {mid*100:.0f}¢."
+            )
+        else:
+            headline = (
+                f"Order book is {ob_pct:.0f}% {ob_skew} with no clear price trend — "
+                f"the market looks {price_view} by {edge_cents:.1f}¢."
+            )
     else:
-        headline = "Signal used the order book midpoint as fair value — low directional conviction."
+        headline = f"No directional signal — used midpoint ({mid*100:.0f}¢) as fair value. Low conviction, small position."
 
     bullets = []
     if abs(momentum_edge) > 0.001:
