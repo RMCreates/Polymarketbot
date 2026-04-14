@@ -25,13 +25,13 @@ class Settings(BaseSettings):
     favorable_edge_threshold: float = 0.08
     favorable_confidence_threshold: float = 0.70
     max_total_exposure_usd: float = 100.0
-    min_edge_threshold: float = 0.03
+    min_edge_threshold: float = 0.01
     min_liquidity_usd: float = 1000.0
     max_spread_pct: float = 0.05
-    min_signal_confidence: float = 0.3
+    min_signal_confidence: float = 0.15
     min_hours_to_close: float = 2.0
 
-    signal_provider: str = "null_signal"
+    signal_provider: str = "politics_signal"
 
     # External API keys (optional — bot degrades gracefully without them)
     brave_api_key: SecretStr = SecretStr("")

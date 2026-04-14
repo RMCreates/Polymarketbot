@@ -175,14 +175,14 @@ class PoliticsSignal:
             # No strong external match — use Brave Search as conditional fallback
             brave_adj = await search_political_news(question)
             fair_prob = mid + news_adj + brave_adj
-            confidence = 0.10
+            confidence = 0.20
             blend_used = "fallback"
 
         # Clamp to valid probability range
         fair_prob = max(0.01, min(0.99, fair_prob))
 
         # Security Fix 6 addendum: tiny edge with high confidence is suspicious
-        if abs(fair_prob - mid) < 0.02:
+        if abs(fair_prob - mid) < 0.005:
             confidence = min(confidence, 0.20)
             log.info("tiny_edge_confidence_dampened", extra={
                 "market": question[:50],

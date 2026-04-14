@@ -150,6 +150,11 @@ async def run_paper_trading_cycle(
             open_exposure += decision.final_size_usd
             available_capital -= decision.final_size_usd
             executed_trades.append(trade)
+            try:
+                from learning.store import LearningStore
+                await LearningStore(session).record_trade_placed(trade, signal, market)
+            except Exception as _le:
+                log.warning("learning_record_failed", extra={"trade_id": trade.id, "error": str(_le)})
             log.info(
                 "paper_trade_executed",
                 extra={

@@ -34,6 +34,19 @@ async def get_trades_with_signals(session: AsyncSession, limit: int = 100) -> li
                     (current_price - trade.entry_price) * trade.size_usd * direction, 2
                 )
 
+        meta = signal.metadata_json if signal else {}
+        pnl = trade.pnl_usd
+        if trade.status == "OPEN":
+            outcome_label = "OPEN"
+        elif pnl is not None and pnl > 0:
+            outcome_label = "WIN"
+        elif pnl is not None and pnl < 0:
+            outcome_label = "LOSS"
+        elif trade.status == "RESOLVED":
+            outcome_label = "FLAT"
+        else:
+            outcome_label = "OPEN"
+
         rows.append({
             "id": trade.id,
             "question": market.question,
@@ -43,16 +56,19 @@ async def get_trades_with_signals(session: AsyncSession, limit: int = 100) -> li
             "current_price": current_price,
             "unrealized_pnl": unrealized_pnl,
             "exit_price": trade.exit_price,
-            "pnl_usd": round(trade.pnl_usd, 2) if trade.pnl_usd is not None else None,
+            "pnl_usd": round(pnl, 2) if pnl is not None else None,
             "status": trade.status,
+            "outcome_label": outcome_label,
             "placed_at": trade.placed_at.strftime("%Y-%m-%d %H:%M") if trade.placed_at else "",
             "is_paper": trade.is_paper,
             "fair_probability": signal.fair_probability if signal else None,
             "market_midpoint": signal.market_midpoint if signal else None,
-            "edge": round(signal.edge, 4) if signal else None,
+            "edge": f"{round(signal.edge * 100, 2)}%" if signal else None,
             "signal_confidence": round(signal.confidence, 2) if signal else None,
             "provider_name": signal.provider_name if signal else "unknown",
-            "signal_metadata": signal.metadata_json if signal else {},
+            "blend_used": meta.get("blend_used"),
+            "sources_used": meta.get("sources_used", []),
+            "signal_metadata": meta,
             "reasoning_trace": trade.reasoning_trace or {},
         })
     return rows
@@ -157,7 +173,7 @@ async def close_paper_trade(session: AsyncSession, trade_id: int) -> dict:
 
 async def check_source_health() -> dict:
     checks = [
-        ("metaculus", "https://www.metaculus.com/api2/questions/?limit=1"),
+        ("metaculus", None),  # API requires auth — bot falls back to Manifold
         ("manifold",  "https://api.manifold.markets/v0/markets?limit=1"),
     ]
     news_key = settings.news_api_key.get_secret_value()
@@ -170,7 +186,7 @@ async def check_source_health() -> dict:
     async with httpx.AsyncClient(timeout=5) as client:
         for name, url in checks:
             if url is None:
-                sources[name] = {"ok": False, "ms": None, "note": "no API key"}
+                sources[name] = {"ok": False, "ms": None, "note": "auth required — using Manifold" if name == "metaculus" else "no API key"}
                 continue
             t0 = time.monotonic()
             try:
