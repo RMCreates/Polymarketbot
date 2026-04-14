@@ -172,21 +172,37 @@ async def close_paper_trade(session: AsyncSession, trade_id: int) -> dict:
 
 
 async def check_source_health() -> dict:
+    metaculus_key = settings.metaculus_api_key.get_secret_value()
+    metaculus_url = "https://www.metaculus.com/api/questions/?limit=1"
+
     checks = [
-        ("metaculus", None),  # API requires auth — bot falls back to Manifold
-        ("manifold",  "https://api.manifold.markets/v0/markets?limit=1"),
+        ("manifold", "https://api.manifold.markets/v0/markets?limit=1", {}),
     ]
     news_key = settings.news_api_key.get_secret_value()
     if news_key:
-        checks.append(("newsapi", f"https://newsapi.org/v2/top-headlines?country=us&pageSize=1&apiKey={news_key}"))
+        checks.append(("newsapi", f"https://newsapi.org/v2/top-headlines?country=us&pageSize=1&apiKey={news_key}", {}))
     else:
-        checks.append(("newsapi", None))
+        checks.append(("newsapi", None, {}))
 
     sources = {}
     async with httpx.AsyncClient(timeout=5) as client:
-        for name, url in checks:
+        # Metaculus — try with auth first, fall back to public if auth fails
+        t0 = time.monotonic()
+        try:
+            meta_headers = {"Accept": "application/json"}
+            if metaculus_key:
+                meta_headers["Authorization"] = f"Token {metaculus_key}"
+            r = await client.get(metaculus_url, headers=meta_headers)
+            if r.status_code >= 400 and metaculus_key:
+                # Auth failed — retry without key (public endpoint)
+                r = await client.get(metaculus_url, headers={"Accept": "application/json"})
+            sources["metaculus"] = {"ok": r.status_code < 400, "ms": round((time.monotonic() - t0) * 1000)}
+        except Exception:
+            sources["metaculus"] = {"ok": False, "ms": None}
+
+        for name, url, _ in checks:
             if url is None:
-                sources[name] = {"ok": False, "ms": None, "note": "auth required — using Manifold" if name == "metaculus" else "no API key"}
+                sources[name] = {"ok": False, "ms": None, "note": "no API key"}
                 continue
             t0 = time.monotonic()
             try:

@@ -1,6 +1,6 @@
 from __future__ import annotations
 import asyncio
-from datetime import datetime
+from datetime import datetime, timezone
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from db.engine import AsyncSessionLocal
 from observability.logger import get_logger
@@ -139,7 +139,7 @@ async def run_full_cycle() -> None:
 
             duration = round((datetime.utcnow() - cycle_start).total_seconds(), 1)
             _last_cycle.update({
-                "completed_at": datetime.utcnow().isoformat(),
+                "completed_at": datetime.now().strftime("%Y-%m-%d %H:%M local"),
                 "duration_sec": duration,
                 "markets": len(markets),
                 "active_markets": len(all_active),
@@ -160,7 +160,7 @@ async def run_full_cycle() -> None:
 
     except Exception as e:
         _last_cycle.update({
-            "completed_at": datetime.utcnow().isoformat(),
+            "completed_at": datetime.now().strftime("%Y-%m-%d %H:%M local"),
             "duration_sec": round((datetime.utcnow() - cycle_start).total_seconds(), 1),
             "status": "error",
             "error": str(e),
@@ -173,7 +173,7 @@ def start_scheduler() -> AsyncIOScheduler:
     scheduler.add_job(
         run_full_cycle,
         "interval",
-        minutes=30,
+        minutes=15,
         id="full_cycle",
         max_instances=1,
     )

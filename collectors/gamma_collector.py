@@ -1,10 +1,25 @@
 import asyncio
+import json as _json
 import httpx
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from db.models import Market, PriceSnapshot
 from config.settings import settings
 from datetime import datetime
+
+
+def _parse_token_ids(raw) -> list:
+    """Gamma API returns clobTokenIds as a JSON string — parse it."""
+    if isinstance(raw, list):
+        return raw
+    if isinstance(raw, str):
+        try:
+            parsed = _json.loads(raw)
+            if isinstance(parsed, list):
+                return parsed
+        except Exception:
+            pass
+    return []
 
 async def _get_with_retry(client: httpx.AsyncClient, url: str, params=None, max_retries: int = 3):
     """Retry GET with exponential backoff: 1s, 2s, 4s. Handles 429 rate limits."""
@@ -32,7 +47,7 @@ class GammaCollector:
             resp = await _get_with_retry(
                 client,
                 f"{self.base_url}/markets",
-                params={"closed": "false", "limit": 100}
+                params={"closed": "false", "limit": 200}
             )
             if resp is None or resp.status_code != 200:
                 return []
@@ -47,13 +62,17 @@ class GammaCollector:
                 select(Market).where(Market.condition_id == cid)
             )).scalar_one_or_none()
 
+            token_ids = _parse_token_ids(item.get("clobTokenIds"))
             if existing:
                 existing.volume_usd = float(item.get("volume", 0) or 0)
                 existing.liquidity_usd = float(item.get("liquidity", 0) or 0)
                 existing.updated_at = datetime.utcnow()
+                # Patch corrupted token IDs from old bug
+                if existing.yes_token_id in ("", "[") and len(token_ids) >= 2:
+                    existing.yes_token_id = token_ids[0]
+                    existing.no_token_id = token_ids[1]
                 markets.append(existing)
             else:
-                token_ids = item.get("clobTokenIds") or ["", ""]
                 market = Market(
                     condition_id=cid,
                     question_id=item.get("questionId", ""),

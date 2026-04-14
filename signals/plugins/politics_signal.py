@@ -36,8 +36,7 @@ class PoliticsSignal:
         self._session = session  # set by run_analysis_cycle before use
 
     def is_applicable(self, market) -> bool:
-        q = market.question.lower()
-        return any(kw in q for kw in POLITICAL_KEYWORDS)
+        return True  # process all markets; Manifold/Metaculus match what they can
 
     async def _fetch_consensus_probability(self, question: str) -> Tuple[float, float]:
         """Try Metaculus first, then Manifold. Returns (prob, confidence)."""
@@ -155,7 +154,7 @@ class PoliticsSignal:
         polling_avg = await self._fetch_polling_average(question)
         news_adj = await self._fetch_news_sentiment(question)
 
-        if consensus_conf > 0.55:
+        if consensus_conf > 0.40:
             # Strong external match — use weighted blend
             weight_consensus = 0.60
             weight_polling = 0.30 if polling_avg is not None else 0.0
