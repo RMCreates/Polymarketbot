@@ -84,6 +84,7 @@ async def get_trades_with_signals(session: AsyncSession, limit: int = 100) -> li
         select(Trade, Signal, Market)
         .join(Signal, Trade.signal_id == Signal.id, isouter=True)
         .join(Market, Trade.market_id == Market.id)
+        .where(Trade.status != "CANCELLED")
         .order_by(desc(Trade.placed_at))
         .limit(limit)
     )
