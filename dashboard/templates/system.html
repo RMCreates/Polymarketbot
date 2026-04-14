@@ -147,22 +147,18 @@
   </div>
 </div>
 
-<!-- Capital gauge -->
+<!-- Per-session capital bars -->
 <div class="bg-gray-900 rounded-lg p-5 border border-gray-800">
-  <div class="flex justify-between text-sm mb-2">
-    <span class="text-gray-400">Capital deployed (paper)</span>
-    <span class="text-white font-mono">${{ status.total_exposure_usd }} / $100.00</span>
+  <div class="flex justify-between items-center mb-4">
+    <span class="text-gray-400 text-sm">Capital by Session</span>
+    <a href="/trades" class="text-xs text-gray-600 hover:text-gray-400 transition-colors">View all trades →</a>
   </div>
-  <div class="w-full bg-gray-800 rounded-full h-2">
-    <div class="h-2 rounded-full transition-all duration-500
-      {% if status.total_exposure_usd / 100 > 0.8 %}bg-red-500
-      {% elif status.total_exposure_usd / 100 > 0.5 %}bg-yellow-500
-      {% else %}bg-green-500{% endif %}"
-      style="width: {{ [status.total_exposure_usd, 100] | min }}%">
-    </div>
+  <div id="session-bars" class="space-y-3">
+    <div class="text-xs text-gray-600">Loading...</div>
   </div>
-  <div class="flex justify-between text-xs text-gray-600 mt-1">
-    <span>$0</span><span>$50</span><span>$100</span>
+  <div class="flex justify-between text-xs text-gray-600 mt-3 pt-2 border-t border-gray-800">
+    <span>Total capacity: $425</span>
+    <span id="total-exposure-label">calculating...</span>
   </div>
 </div>
 {% endblock %}
@@ -196,5 +192,53 @@ async function loadSourceHealth() {
 
 loadSourceHealth();
 setInterval(loadSourceHealth, 60000);
+
+// Session capital bars
+const SESSION_COLORS_SYS = {
+  sports:   { text: 'text-green-300',  bar: '#34d399' },
+  politics: { text: 'text-blue-300',   bar: '#60a5fa' },
+  crypto:   { text: 'text-orange-300', bar: '#fb923c' },
+  longterm: { text: 'text-purple-300', bar: '#c084fc' },
+  daily:    { text: 'text-yellow-300', bar: '#facc15' },
+};
+
+async function loadSessionBars() {
+  const container = document.getElementById('session-bars');
+  try {
+    const resp = await fetch('/api/sessions');
+    const data = await resp.json();
+    let totalExposure = 0;
+    let html = '';
+    for (const [key, s] of Object.entries(data)) {
+      const c = SESSION_COLORS_SYS[key] || { text: 'text-gray-300', bar: '#9ca3af' };
+      const pct = Math.min(100, s.capital > 0 ? (s.exposure_usd / s.capital) * 100 : 0);
+      const pnlColor = s.pnl_usd >= 0 ? 'text-green-400' : 'text-red-400';
+      const pnlStr = (s.pnl_usd >= 0 ? '+' : '') + '$' + s.pnl_usd.toFixed(2);
+      const quota = key === 'daily' && s.daily_max != null ? ` · ${s.daily_used_today}/${s.daily_max} today` : '';
+      totalExposure += s.exposure_usd;
+      html += `
+        <a href="/trades#session=${key}" class="block group">
+          <div class="flex justify-between text-xs mb-1">
+            <span class="font-bold ${c.text}">${s.label}${quota}</span>
+            <span class="text-gray-400">
+              $${s.exposure_usd.toFixed(0)} / $${s.capital}
+              &nbsp;<span class="${pnlColor} font-mono">${pnlStr}</span>
+              &nbsp;<span class="text-gray-600">${s.open_trades} open</span>
+            </span>
+          </div>
+          <div class="w-full bg-gray-800 rounded-full h-1.5 group-hover:h-2 transition-all duration-150">
+            <div class="h-full rounded-full transition-all" style="width:${pct}%;background:${c.bar}"></div>
+          </div>
+        </a>`;
+    }
+    container.innerHTML = html;
+    document.getElementById('total-exposure-label').textContent = '$' + totalExposure.toFixed(2) + ' deployed';
+  } catch(e) {
+    container.innerHTML = '<div class="text-xs text-gray-600">Could not load session data</div>';
+  }
+}
+
+loadSessionBars();
+setInterval(loadSessionBars, 30000);
 </script>
 {% endblock %}

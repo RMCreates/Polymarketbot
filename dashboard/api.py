@@ -97,10 +97,10 @@ async def get_trades_with_signals(session: AsyncSession, limit: int = 100) -> li
         meta = signal.metadata_json if signal else {}
         trace = trade.reasoning_trace or {}
 
-        # Determine session label
+        # Determine session label — reasoning_trace is authoritative (paper_trader's decision)
         session_label = (
-            meta.get("session")
-            or trace.get("session")
+            trace.get("session")
+            or meta.get("session")
             or (session_for_hours(
                     (market.closes_at - datetime.utcnow()).total_seconds() / 3600,
                     market.question
@@ -320,16 +320,21 @@ async def get_session_stats(db: AsyncSession) -> dict:
         .where(Trade.is_paper == True, Trade.status == "RESOLVED", Trade.pnl_usd.isnot(None))
     )).all())
 
+    today_start = datetime.utcnow().replace(hour=0, minute=0, second=0, microsecond=0)
+
     session_exposure: dict = {s: 0.0 for s in ALL_SESSIONS}
     session_pnl: dict = {s: 0.0 for s in ALL_SESSIONS}
     session_open_count: dict = {s: 0 for s in ALL_SESSIONS}
     session_wins: dict = {s: 0 for s in ALL_SESSIONS}
     session_losses: dict = {s: 0 for s in ALL_SESSIONS}
+    daily_used_today: int = 0
 
     for t, m in open_rows:
         s = _get_trade_session(t, m)
         session_exposure[s] = session_exposure.get(s, 0.0) + t.size_usd
         session_open_count[s] = session_open_count.get(s, 0) + 1
+        if s == "daily" and t.placed_at and t.placed_at >= today_start:
+            daily_used_today += 1
 
     for t, m in resolved_rows:
         s = _get_trade_session(t, m)
@@ -339,6 +344,8 @@ async def get_session_stats(db: AsyncSession) -> dict:
             session_wins[s] = session_wins.get(s, 0) + 1
         elif pnl < 0:
             session_losses[s] = session_losses.get(s, 0) + 1
+        if s == "daily" and t.placed_at and t.placed_at >= today_start:
+            daily_used_today += 1
 
     result = {}
     SESSION_LABELS = {
@@ -367,5 +374,7 @@ async def get_session_stats(db: AsyncSession) -> dict:
             "wins": wins,
             "losses": losses,
             "win_rate": win_rate,
+            "daily_used_today": daily_used_today if s == "daily" else None,
+            "daily_max": settings.daily_max_trades if s == "daily" else None,
         }
     return result

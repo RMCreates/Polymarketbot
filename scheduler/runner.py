@@ -58,6 +58,12 @@ async def run_full_cycle() -> None:
                 sa_select(MarketModel).where(MarketModel.is_active == True)
             )).scalars())
 
+            # ── Stage 2b: Stop-loss check ─────────────────────────────────────
+            from paper_trader.paper_trader import check_and_apply_stop_losses
+            stop_loss_closed = await check_and_apply_stop_losses(session, markets)
+            if stop_loss_closed:
+                log.info("stop_losses_applied", extra={"closed": stop_loss_closed})
+
             # ── Stage 3: Signal engine ────────────────────────────────────────
             import signals.plugins.combined_signal  # triggers self-registration
             from analyzer.edge_analyzer import run_analysis_cycle

@@ -295,6 +295,7 @@ function filterBySession(session) {
   });
   document.getElementById('filter-reset-btn').classList.remove('hidden');
   document.getElementById('filter-label').textContent = session.charAt(0).toUpperCase() + session.slice(1) + ' trades';
+  history.replaceState(null, '', '#session=' + session);
   document.querySelectorAll('[data-card]').forEach(el => {
     el.style.opacity = el.dataset.card === session ? '1' : '0.35';
     el.style.transform = el.dataset.card === session ? 'scale(1.03)' : 'scale(1)';
@@ -313,6 +314,7 @@ function clearFilter() {
   });
   document.getElementById('filter-reset-btn').classList.add('hidden');
   document.getElementById('filter-label').textContent = 'All trades';
+  history.replaceState(null, '', window.location.pathname);
   document.querySelectorAll('[data-card]').forEach(el => {
     el.style.opacity = '1';
     el.style.transform = 'scale(1)';
@@ -425,7 +427,10 @@ async function loadSessionCards() {
       const pnlSign  = s.pnl_usd >= 0 ? '+' : '';
       const pct      = Math.min(100, s.capital > 0 ? (s.exposure_usd / s.capital) * 100 : 0);
       const wr       = s.win_rate !== null ? (s.win_rate * 100).toFixed(0) + '%' : '—';
-      container.innerHTML += `
+      const quotaLine = key === 'daily' && s.daily_max != null
+      ? `<div class="text-xs text-yellow-600 mt-1 text-center">${s.daily_used_today}/${s.daily_max} bets today</div>`
+      : '';
+    container.innerHTML += `
         <div class="rounded-lg p-3 border ${c.bg} ${c.border} cursor-pointer transition-all duration-150 hover:opacity-90"
              data-card="${key}"
              onclick="filterBySession('${key}')"
@@ -444,10 +449,16 @@ async function loadSessionCards() {
             <span>${s.open_trades} open</span>
             <span>WR ${wr}</span>
           </div>
+          ${quotaLine}
         </div>`;
     }
   } catch(e) {
     console.warn('Session cards failed to load', e);
+  }
+  // Auto-apply filter from URL hash (e.g. /trades#session=daily from system page)
+  const hash = window.location.hash;
+  if (hash && hash.startsWith('#session=')) {
+    filterBySession(hash.slice('#session='.length));
   }
 }
 

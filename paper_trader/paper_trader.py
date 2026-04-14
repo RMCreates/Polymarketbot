@@ -2,7 +2,7 @@ from __future__ import annotations
 from datetime import datetime
 from sqlalchemy import select, func
 from sqlalchemy.ext.asyncio import AsyncSession
-from db.models import Signal, Market, Trade
+from db.models import Signal, Market, Trade, PriceSnapshot
 from risk.risk_engine import DefaultRiskEngine, TradeProposal
 from executor.paper_executor import PaperExecutor
 from config.settings import settings
@@ -12,6 +12,7 @@ from observability.logger import get_logger
 log = get_logger(__name__)
 
 MIN_TRADE_USD = 3.0
+STOP_LOSS_PP = 0.15  # auto-close if price moves -15pp against entry
 
 # All session labels used in the system
 ALL_SESSIONS = ["sports", "politics", "crypto", "longterm", "daily"]
@@ -36,6 +37,54 @@ def _get_trade_session(trade: Trade, market: Market) -> str:
         hours_left = (market.closes_at - datetime.utcnow()).total_seconds() / 3600
         return session_for_hours(hours_left, market.question)
     return categorize_market(market.question)
+
+
+async def check_and_apply_stop_losses(session: AsyncSession, markets: list[Market]) -> int:
+    """Auto-close any open paper trade that has drifted -15pp against entry (simulates selling back tokens)."""
+    market_map = {m.id: m for m in markets}
+    open_trades = list((await session.execute(
+        select(Trade).where(Trade.is_paper == True, Trade.status == "OPEN")
+    )).scalars())
+
+    closed = 0
+    for trade in open_trades:
+        latest_snap = (await session.execute(
+            select(PriceSnapshot)
+            .where(PriceSnapshot.market_id == trade.market_id)
+            .order_by(PriceSnapshot.captured_at.desc())
+            .limit(1)
+        )).scalar_one_or_none()
+        if not latest_snap:
+            continue
+
+        current_price = latest_snap.yes_price if "YES" in trade.side else latest_snap.no_price
+        drift = current_price - trade.entry_price  # negative = moving against you
+
+        if drift <= -STOP_LOSS_PP:
+            direction = 1 if "YES" in trade.side else -1
+            trade.exit_price = round(current_price, 4)
+            trade.pnl_usd = round((current_price - trade.entry_price) * trade.size_usd * direction, 4)
+            trade.status = "RESOLVED"
+            trade.closed_at = datetime.utcnow()
+            if trade.reasoning_trace:
+                trade.reasoning_trace = {**trade.reasoning_trace, "stop_loss_triggered": True}
+            market = market_map.get(trade.market_id)
+            if market:
+                try:
+                    from learning.store import LearningStore
+                    await LearningStore(session).record_trade_resolved(trade, market)
+                except Exception as _le:
+                    log.warning("stop_loss_learning_failed", extra={"trade_id": trade.id, "error": str(_le)})
+            log.info("stop_loss_triggered", extra={
+                "trade_id": trade.id,
+                "drift_pp": round(drift * 100, 1),
+                "pnl_usd": trade.pnl_usd,
+            })
+            closed += 1
+
+    if closed:
+        await session.commit()
+    return closed
 
 
 async def run_paper_trading_cycle(
@@ -74,9 +123,38 @@ async def run_paper_trading_cycle(
         s = _get_trade_session(t, m)
         session_exposure[s] = session_exposure.get(s, 0.0) + t.size_usd
 
+    session_wins: dict[str, int] = {s: 0 for s in ALL_SESSIONS}
+    session_losses: dict[str, int] = {s: 0 for s in ALL_SESSIONS}
+
     for t, m in resolved_rows:
         s = _get_trade_session(t, m)
-        session_pnl[s] = session_pnl.get(s, 0.0) + (t.pnl_usd or 0.0)
+        pnl = t.pnl_usd or 0.0
+        session_pnl[s] = session_pnl.get(s, 0.0) + pnl
+        if pnl > 0:
+            session_wins[s] += 1
+        elif pnl < 0:
+            session_losses[s] += 1
+
+    # Win-rate multiplier per session (requires ≥10 resolved trades to activate)
+    session_wr_multiplier: dict[str, float] = {}
+    for s in ALL_SESSIONS:
+        wins = session_wins[s]
+        losses = session_losses[s]
+        total = wins + losses
+        if total < 10:
+            session_wr_multiplier[s] = 1.0  # not enough data yet
+        else:
+            wr = wins / total
+            if wr >= 0.65:
+                session_wr_multiplier[s] = 1.3   # hot session → +30%
+            elif wr >= 0.55:
+                session_wr_multiplier[s] = 1.1   # slightly hot → +10%
+            elif wr <= 0.35:
+                session_wr_multiplier[s] = 0.7   # cold session → -30%
+            elif wr <= 0.45:
+                session_wr_multiplier[s] = 0.9   # slightly cold → -10%
+            else:
+                session_wr_multiplier[s] = 1.0   # neutral
 
     # Daily pocket: count trades placed today
     today_start = datetime.utcnow().replace(hour=0, minute=0, second=0, microsecond=0)
@@ -154,9 +232,10 @@ async def run_paper_trading_cycle(
         if effective_edge <= 0:
             continue
 
-        # Full Kelly sizing
+        # Full Kelly sizing with win-rate multiplier
         kelly = effective_edge / max(1 - signal.fair_probability, 0.01)
-        kelly_size = kelly * session_cap
+        wr_mult = session_wr_multiplier.get(session_label, 1.0)
+        kelly_size = kelly * session_cap * wr_mult
         kelly_size = max(kelly_size, 5.0)
         is_favorable = (
             effective_edge >= settings.favorable_edge_threshold
@@ -203,6 +282,9 @@ async def run_paper_trading_cycle(
             "session": session_label,
             "session_capital": session_cap,
             "resolved_count": resolved_count,
+            "wr_multiplier": wr_mult,
+            "session_wins": session_wins.get(session_label, 0),
+            "session_losses": session_losses.get(session_label, 0),
         }
 
         if decision.approved:
