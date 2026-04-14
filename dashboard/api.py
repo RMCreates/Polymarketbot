@@ -9,6 +9,62 @@ from signals.market_categorizer import session_for_hours, categorize_market
 from config.settings import settings
 
 
+def _build_reasoning_summary(meta: dict, trace: dict, side: str) -> dict:
+    blend = meta.get("blend_used", "")
+    momentum_edge = meta.get("momentum_edge", 0) or 0
+    momentum_conf = meta.get("momentum_conf", 0) or 0
+    ob_edge = meta.get("ob_edge", 0) or 0
+    ob_imbalance = meta.get("ob_imbalance", 0) or 0
+    manifold_conf = meta.get("manifold_conf", 0) or 0
+    fair_prob = trace.get("fair_probability") or meta.get("market_midpoint") or 0.5
+    mid = trace.get("market_midpoint") or meta.get("market_midpoint") or 0.5
+    edge_val = trace.get("edge", 0) or 0
+    final_size = trace.get("final_size_usd", 0) or 0
+    direction = "YES" if "YES" in side else "NO"
+
+    momentum_dir = "climbing" if momentum_edge > 0 else "falling"
+    ob_dir = "more buyers than sellers" if ob_imbalance > 0 else "more sellers than buyers"
+    price_view = "underpriced" if edge_val > 0 else "overpriced"
+
+    if blend == "manifold_weighted":
+        headline = (
+            f"Price has been {momentum_dir} and external prediction markets back this up — "
+            f"the market looks {price_view} at {mid*100:.0f}¢."
+        )
+    elif blend == "internal":
+        headline = (
+            f"Price has been {momentum_dir} and the order book shows {ob_dir} — "
+            f"the market looks {price_view} at {mid*100:.0f}¢."
+        )
+    else:
+        headline = "Signal used the order book midpoint as fair value — low directional conviction."
+
+    bullets = []
+    if abs(momentum_edge) > 0.001:
+        trend = "UP" if momentum_edge > 0 else "DOWN"
+        bullets.append(
+            f"📈 Momentum: trending {trend} — {momentum_edge*100:+.1f}% edge "
+            f"(trend confidence: {momentum_conf*100:.0f}%)"
+        )
+    if abs(ob_imbalance) > 0.01:
+        side_str = "buyers" if ob_imbalance > 0 else "sellers"
+        bullets.append(
+            f"📊 Order book: {side_str} dominate — "
+            f"imbalance {ob_imbalance:+.2f} → {ob_edge*100:+.1f}% edge"
+        )
+    if blend == "manifold_weighted" and manifold_conf > 0:
+        bullets.append(
+            f"🔗 Manifold consensus: matched external market ({manifold_conf*100:.0f}% confidence)"
+        )
+    edge_cents = edge_val * 100
+    bullets.append(
+        f"💡 Fair value: {fair_prob*100:.0f}¢ vs market {mid*100:.0f}¢ "
+        f"→ {edge_cents:+.1f}¢ edge → BET {direction} ${final_size:.2f}"
+    )
+
+    return {"headline": headline, "bullets": bullets}
+
+
 async def get_trades_with_signals(session: AsyncSession, limit: int = 100) -> list[dict]:
     result = await session.execute(
         select(Trade, Signal, Market)
@@ -21,6 +77,7 @@ async def get_trades_with_signals(session: AsyncSession, limit: int = 100) -> li
     for trade, signal, market in result:
         current_price = None
         unrealized_pnl = None
+        signal_drift = None
         if trade.status == "OPEN":
             latest_snap = (await session.execute(
                 select(PriceSnapshot)
@@ -34,6 +91,8 @@ async def get_trades_with_signals(session: AsyncSession, limit: int = 100) -> li
                 unrealized_pnl = round(
                     (current_price - trade.entry_price) * trade.size_usd * direction, 2
                 )
+                # Signal drift: pp moved in your favor since entry
+                signal_drift = round((current_price - trade.entry_price) * 100, 1)
 
         meta = signal.metadata_json if signal else {}
         trace = trade.reasoning_trace or {}
@@ -94,6 +153,8 @@ async def get_trades_with_signals(session: AsyncSession, limit: int = 100) -> li
             "session": session_label,
             "closes_at": market.closes_at.strftime("%m/%d %H:%M") if market.closes_at else None,
             "hours_to_close": hours_to_close,
+            "signal_drift": signal_drift,
+            "reasoning_summary": _build_reasoning_summary(meta, trace, trade.side),
         })
     return rows
 

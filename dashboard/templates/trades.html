@@ -57,6 +57,16 @@
   <canvas id="pnlChart" height="80"></canvas>
 </div>
 
+<!-- Filter bar -->
+<div class="flex items-center gap-3 mb-3">
+  <span class="text-gray-500 text-sm">Showing: <span id="filter-label" class="text-gray-300">All trades</span></span>
+  <button id="filter-reset-btn"
+    onclick="clearFilter()"
+    class="hidden px-3 py-1 text-xs bg-gray-700 hover:bg-gray-600 text-gray-300 rounded border border-gray-600 transition-colors">
+    ✕ Show All Trades
+  </button>
+</div>
+
 <!-- Trade table -->
 <div class="bg-gray-900 rounded-lg border border-gray-800 overflow-hidden">
   <table class="w-full text-sm">
@@ -79,6 +89,8 @@
     <tbody>
       {% for t in trades %}
       <tr class="border-t border-gray-800 hover:bg-gray-800/50 cursor-pointer transition-colors"
+          data-session="{{ t.session or '' }}"
+          data-trade-id="{{ t.id }}"
           onclick="toggleReason({{ t.id }})">
         <td class="px-4 py-3 text-gray-200 max-w-xs">
           <span class="line-clamp-2 block leading-snug">{{ t.question }}</span>
@@ -108,7 +120,13 @@
           {% if t.current_price is not none and t.unrealized_pnl is not none and t.unrealized_pnl >= 0 %}text-green-400
           {% elif t.current_price is not none and t.unrealized_pnl is not none %}text-red-400
           {% else %}text-gray-500{% endif %}">
-          {% if t.current_price is not none %}{{ "%.3f" | format(t.current_price) }}{% else %}—{% endif %}
+          {% if t.current_price is not none %}{{ "%.3f" | format(t.current_price) }}
+            {% if t.signal_drift is not none %}
+              <span class="text-xs {% if t.signal_drift > 0 %}text-green-500{% elif t.signal_drift < 0 %}text-red-500{% else %}text-gray-500{% endif %}">
+                {{ "%+.1f" | format(t.signal_drift) }}pp
+              </span>
+            {% endif %}
+          {% else %}—{% endif %}
         </td>
         <td class="px-4 py-3 text-center text-blue-300 font-mono">
           {% if t.fair_probability is not none %}{{ "%.3f" | format(t.fair_probability) }}{% else %}—{% endif %}
@@ -163,96 +181,31 @@
         <td colspan="12" class="px-6 py-5">
           <div class="grid grid-cols-1 md:grid-cols-3 gap-6 text-xs">
 
-            <!-- Signal sources breakdown -->
+            <!-- Why this trade -->
             <div class="space-y-3">
               <div class="text-gray-400 uppercase font-bold tracking-wider text-xs border-b border-gray-800 pb-1">
-                Sources · {{ t.provider_name }}
+                Why this trade
               </div>
-              {% set meta = t.signal_metadata %}
-              {% set blend = meta.get('blend_used') %}
-
-              {% if blend == 'manifold_weighted' %}
-              <!-- Manifold + internal signals -->
-              <div class="space-y-1.5 text-gray-300">
-                <div class="flex justify-between">
-                  <span class="text-gray-500">Manifold consensus</span>
-                  <span class="font-mono text-blue-300">
-                    <span class="text-gray-600">conf {{ "%.0f" | format((meta.get('manifold_conf') or 0) * 100) }}%</span>
-                  </span>
-                </div>
-                <div class="flex justify-between">
-                  <span class="text-gray-500">Momentum edge</span>
-                  <span class="font-mono {% if (meta.get('momentum_edge') or 0) > 0 %}text-green-400{% else %}text-red-400{% endif %}">
-                    {{ "%+.4f" | format(meta.get('momentum_edge') or 0) }}
-                    <span class="text-gray-600">(conf {{ "%.0f" | format((meta.get('momentum_conf') or 0) * 100) }}%)</span>
-                  </span>
-                </div>
-                <div class="flex justify-between">
-                  <span class="text-gray-500">OB imbalance</span>
-                  <span class="font-mono {% if (meta.get('ob_edge') or 0) > 0 %}text-green-400{% else %}text-red-400{% endif %}">
-                    {{ "%+.4f" | format(meta.get('ob_edge') or 0) }}
-                    <span class="text-gray-600">(imb {{ "%.2f" | format(meta.get('ob_imbalance') or 0) }})</span>
-                  </span>
-                </div>
-                <div class="flex justify-between">
-                  <span class="text-gray-500">Market midpoint</span>
-                  <span class="font-mono">{{ "%.3f" | format(meta.get('market_midpoint') or 0) }}</span>
-                </div>
-                <div class="border-t border-gray-800 pt-1.5 mt-1">
-                  <div class="flex justify-between">
-                    <span class="text-gray-500">Blend</span>
-                    <span class="text-blue-400">Manifold 50% · momentum 30% · OB 20%</span>
-                  </div>
-                  <div class="flex justify-between mt-1">
-                    <span class="text-gray-500">Fair prob →</span>
-                    <span class="font-mono text-blue-300 font-bold">{{ "%.4f" | format(t.fair_probability or 0) }}</span>
-                  </div>
-                </div>
-              </div>
-
-              {% elif blend == 'internal' %}
-              <!-- Momentum + order book only -->
-              <div class="space-y-1.5 text-gray-300">
-                <div class="flex justify-between">
-                  <span class="text-gray-500">Momentum edge</span>
-                  <span class="font-mono {% if (meta.get('momentum_edge') or 0) > 0 %}text-green-400{% else %}text-red-400{% endif %}">
-                    {{ "%+.4f" | format(meta.get('momentum_edge') or 0) }}
-                    <span class="text-gray-600">(conf {{ "%.0f" | format((meta.get('momentum_conf') or 0) * 100) }}%)</span>
-                  </span>
-                </div>
-                <div class="flex justify-between">
-                  <span class="text-gray-500">OB imbalance</span>
-                  <span class="font-mono {% if (meta.get('ob_edge') or 0) > 0 %}text-green-400{% else %}text-red-400{% endif %}">
-                    {{ "%+.4f" | format(meta.get('ob_edge') or 0) }}
-                    <span class="text-gray-600">(imb {{ "%.2f" | format(meta.get('ob_imbalance') or 0) }})</span>
-                  </span>
-                </div>
-                <div class="flex justify-between">
-                  <span class="text-gray-500">Market midpoint</span>
-                  <span class="font-mono">{{ "%.3f" | format(meta.get('market_midpoint') or 0) }}</span>
-                </div>
-                <div class="border-t border-gray-800 pt-1.5 mt-1">
-                  <div class="flex justify-between">
-                    <span class="text-gray-500">Blend</span>
-                    <span class="text-green-400">Internal (momentum + order book)</span>
-                  </div>
-                  <div class="flex justify-between mt-1">
-                    <span class="text-gray-500">Fair prob →</span>
-                    <span class="font-mono text-blue-300 font-bold">{{ "%.4f" | format(t.fair_probability or 0) }}</span>
-                  </div>
-                </div>
-              </div>
-
-              {% else %}
-              <!-- No signal / fallback -->
-              <div class="text-gray-500 text-xs bg-gray-800/50 rounded p-2">
-                No directional signal — midpoint used as fair probability.
-              </div>
-              <div class="flex justify-between text-gray-300 text-xs">
-                <span class="text-gray-500">Market midpoint</span>
-                <span class="font-mono">{{ "%.3f" | format(meta.get('market_midpoint') or t.market_midpoint or 0) }}</span>
+              <p class="text-gray-300 text-xs leading-relaxed">{{ t.reasoning_summary.headline }}</p>
+              {% if t.signal_drift is not none and t.status == 'OPEN' %}
+              <div class="flex items-center gap-2">
+                <span class="text-xs px-2 py-0.5 rounded font-mono font-bold
+                  {% if t.signal_drift > 0 %}bg-green-900/60 text-green-300
+                  {% elif t.signal_drift < 0 %}bg-red-900/60 text-red-300
+                  {% else %}bg-gray-700 text-gray-400{% endif %}">
+                  {{ "%+.1f" | format(t.signal_drift) }}pp
+                  {% if t.signal_drift > 0 %} ↑ moving your way
+                  {% elif t.signal_drift < 0 %} ↓ moving against you
+                  {% else %} → flat{% endif %}
+                </span>
+                <span class="text-gray-600 text-xs">since entry</span>
               </div>
               {% endif %}
+              <ul class="space-y-1.5 mt-1">
+                {% for bullet in t.reasoning_summary.bullets %}
+                <li class="text-xs text-gray-400">{{ bullet }}</li>
+                {% endfor %}
+              </ul>
             </div>
 
             <!-- Signal quality -->
@@ -324,6 +277,46 @@
 function toggleReason(id) {
   const row = document.getElementById('reason-' + id);
   row.classList.toggle('hidden');
+}
+
+// Session filter
+let activeSession = null;
+
+function filterBySession(session) {
+  activeSession = session;
+  document.querySelectorAll('tr[data-session]').forEach(row => {
+    const match = row.dataset.session === session;
+    row.style.display = match ? '' : 'none';
+    const tradeId = row.dataset.tradeId;
+    if (tradeId) {
+      const reasonRow = document.getElementById('reason-' + tradeId);
+      if (reasonRow) reasonRow.style.display = match ? '' : 'none';
+    }
+  });
+  document.getElementById('filter-reset-btn').classList.remove('hidden');
+  document.getElementById('filter-label').textContent = session.charAt(0).toUpperCase() + session.slice(1) + ' trades';
+  document.querySelectorAll('[data-card]').forEach(el => {
+    el.style.opacity = el.dataset.card === session ? '1' : '0.35';
+    el.style.transform = el.dataset.card === session ? 'scale(1.03)' : 'scale(1)';
+  });
+}
+
+function clearFilter() {
+  activeSession = null;
+  document.querySelectorAll('tr[data-session]').forEach(row => {
+    row.style.display = '';
+    const tradeId = row.dataset.tradeId;
+    if (tradeId) {
+      const reasonRow = document.getElementById('reason-' + tradeId);
+      if (reasonRow) reasonRow.style.display = '';
+    }
+  });
+  document.getElementById('filter-reset-btn').classList.add('hidden');
+  document.getElementById('filter-label').textContent = 'All trades';
+  document.querySelectorAll('[data-card]').forEach(el => {
+    el.style.opacity = '1';
+    el.style.transform = 'scale(1)';
+  });
 }
 
 async function closeTrade(event, tradeId) {
@@ -433,7 +426,10 @@ async function loadSessionCards() {
       const pct      = Math.min(100, s.capital > 0 ? (s.exposure_usd / s.capital) * 100 : 0);
       const wr       = s.win_rate !== null ? (s.win_rate * 100).toFixed(0) + '%' : '—';
       container.innerHTML += `
-        <div class="rounded-lg p-3 border ${c.bg} ${c.border}">
+        <div class="rounded-lg p-3 border ${c.bg} ${c.border} cursor-pointer transition-all duration-150 hover:opacity-90"
+             data-card="${key}"
+             onclick="filterBySession('${key}')"
+             title="Click to filter by ${s.label}">
           <div class="flex justify-between items-start mb-2">
             <span class="text-xs font-bold uppercase ${c.text}">${s.label}</span>
             <span class="text-xs ${pnlColor} font-mono font-bold">${pnlSign}$${s.pnl_usd.toFixed(2)}</span>
