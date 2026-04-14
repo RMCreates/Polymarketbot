@@ -28,7 +28,7 @@ class Settings(BaseSettings):
     min_edge_threshold: float = 0.01
     min_liquidity_usd: float = 1000.0
     max_spread_pct: float = 0.05
-    min_signal_confidence: float = 0.15
+    min_signal_confidence: float = 0.05
     min_hours_to_close: float = 2.0
 
     signal_provider: str = "politics_signal"
@@ -36,6 +36,7 @@ class Settings(BaseSettings):
     # External API keys (optional — bot degrades gracefully without them)
     brave_api_key: SecretStr = SecretStr("")
     news_api_key: SecretStr = SecretStr("")
+    metaculus_api_key: SecretStr = SecretStr("")
 
     # Telegram alerts (optional — disabled if not configured)
     telegram_bot_token: SecretStr = SecretStr("")

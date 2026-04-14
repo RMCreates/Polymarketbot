@@ -82,9 +82,10 @@ async def run_paper_trading_cycle(
         if effective_edge <= 0:
             continue
 
-        # Quarter-Kelly position sizing with tiered cap
+        # Full Kelly sizing — aggressive mode for learning (floor $5, cap per tier)
         kelly = effective_edge / max(1 - signal.fair_probability, 0.01)
-        kelly_size = 0.25 * kelly * starting_capital  # Kelly based on starting capital
+        kelly_size = kelly * starting_capital  # full Kelly
+        kelly_size = max(kelly_size, 5.0)      # minimum $5 so every trade is visible
         is_favorable = (
             effective_edge >= settings.favorable_edge_threshold
             and signal.confidence >= settings.favorable_confidence_threshold

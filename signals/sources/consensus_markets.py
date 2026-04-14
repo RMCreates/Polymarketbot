@@ -16,24 +16,12 @@ def _similarity(a: str, b: str) -> float:
 async def find_metaculus_probability(question: str, limit: int = 10) -> Optional[Tuple[float, float]]:
     """Returns (probability, similarity_confidence) or None if no good match found."""
     try:
-        from config.settings import settings
-        api_key = settings.metaculus_api_key.get_secret_value()
-        headers = {**_HEADERS}
-        if api_key:
-            headers["Authorization"] = f"Token {api_key}"
         async with httpx.AsyncClient(timeout=4) as client:
             resp = await client.get(
                 METACULUS_API,
                 params={"search": question[:100], "limit": limit},
-                headers=headers,
+                headers=_HEADERS,
             )
-            # If auth fails, retry without key (public endpoint)
-            if resp.status_code >= 400 and api_key:
-                resp = await client.get(
-                    METACULUS_API,
-                    params={"search": question[:100], "limit": limit},
-                    headers=_HEADERS,
-                )
             if resp.status_code != 200:
                 log.warning("metaculus_fetch_failed", extra={"status": resp.status_code})
                 return None

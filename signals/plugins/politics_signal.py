@@ -152,7 +152,8 @@ class PoliticsSignal:
 
         consensus_prob, consensus_conf = await self._fetch_consensus_probability(question)
         polling_avg = await self._fetch_polling_average(question)
-        news_adj = await self._fetch_news_sentiment(question)
+        # Only fetch news when consensus found something — preserves NewsAPI daily quota
+        news_adj = await self._fetch_news_sentiment(question) if consensus_conf > 0.20 else 0.0
 
         if consensus_conf > 0.40:
             # Strong external match — use weighted blend
