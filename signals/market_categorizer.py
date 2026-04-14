@@ -57,6 +57,9 @@ def session_for_hours(hours_left: float, question: str) -> str:
       sports / politics / crypto — closes in 48h–168h (weekly window)
       longterm — closes in 168h–8760h (1 week to 1 year)
     """
+    if hours_left <= 0:
+        # Market already expired — don't route to daily, use keyword category
+        return categorize_market(question)
     if hours_left <= 48.0:
         return "daily"
     if hours_left <= 168.0:
